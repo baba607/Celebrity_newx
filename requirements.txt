@@ -1,0 +1,12 @@
+# Celebrity_newx — Python 3.12 (GitHub Actions ubuntu-latest)
+# System deps in workflows: ffmpeg + fonts-noto-core (Noto Sans Devanagari Bold)
+requests
+edge-tts
+google-api-python-client
+google-auth
+google-auth-oauthlib
+faster-whisper
+kokoro-onnx
+soundfile
+PyYAML>=6.0
+Pillow>=10.0

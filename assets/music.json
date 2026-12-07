@@ -1,0 +1,63 @@
+{
+  "volume": 0.25,
+  "fade_in_seconds": 2,
+  "note": "Free CC tracks by Kevin MacLeod / Alex-Productions, hosted on Wikimedia Commons. Volume 0.25, fade-in 2s, looped/trimmed to video length.",
+  "slots": {
+    "06:00": [
+      {
+        "title": "Stratosphere",
+        "artist": "Kevin MacLeod",
+        "file": "Stratosphere.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/7/76/Stratosphere%2C_%28MacLeod%2C_Kevin%29.oga"
+      },
+      {
+        "title": "Limit 70",
+        "artist": "Kevin MacLeod",
+        "file": "Limit_70.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/88/Kevin_MacLeod_-_Limit_70.ogg"
+      }
+    ],
+    "11:00": [
+      {
+        "title": "Limit 70",
+        "artist": "Kevin MacLeod",
+        "file": "Limit_70.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/88/Kevin_MacLeod_-_Limit_70.ogg"
+      },
+      {
+        "title": "Stratosphere",
+        "artist": "Kevin MacLeod",
+        "file": "Stratosphere.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/7/76/Stratosphere%2C_%28MacLeod%2C_Kevin%29.oga"
+      }
+    ],
+    "15:00": [
+      {
+        "title": "Deep (Dark Ambient)",
+        "artist": "Alex-Productions",
+        "file": "Deep_Dark_Ambient.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Alex-Productions_-_Deep_%28Dark_Ambient_Background_music%29.oga"
+      },
+      {
+        "title": "Ghost Dance",
+        "artist": "Kevin MacLeod",
+        "file": "Ghost_Dance.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/84/Ghost_Dance_%28MacLeod%2C_Kevin%29_%28ISRC_USUAN1100573%29.oga"
+      },
+      {
+        "title": "Limit 70",
+        "artist": "Kevin MacLeod",
+        "file": "Limit_70.oga",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/88/Kevin_MacLeod_-_Limit_70.ogg"
+      }
+    ]
+  },
+  "tracks": [
+    {
+      "title": "Limit 70",
+      "artist": "Kevin MacLeod",
+      "file": "Limit_70.mp3",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/8/88/Kevin_MacLeod_-_Limit_70.ogg"
+    }
+  ]
+}

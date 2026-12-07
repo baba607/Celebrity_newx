@@ -1,0 +1,368 @@
+{
+  "channel": "Celebrity_newx",
+  "handle": "celebrity_newx",
+  "common_hashtags": [
+    "#CelebrityNewx",
+    "#HindiNews",
+    "#TazaKhabar"
+  ],
+  "hashtag_pools": {
+    "celebrity": [
+      "#Bollywood",
+      "#CelebrityNews"
+    ],
+    "cricket": [
+      "#Cricket",
+      "#IPL",
+      "#TeamIndia"
+    ],
+    "bollywood": [
+      "#Bollywood",
+      "#BollywoodNews"
+    ],
+    "tollywood": [
+      "#Tollywood",
+      "#SouthCinema"
+    ],
+    "hollywood": [
+      "#Hollywood",
+      "#HollywoodNews"
+    ],
+    "wwe": [
+      "#WWE"
+    ]
+  },
+  "outro_line": "ऐसी ही ताज़ा खबरों के लिए Celebrity_newx को फॉलो करें।",
+  "topics": [
+    {
+      "id": "celebrity-0600-01",
+      "slot": "06:00",
+      "title": "सेलिब्रिटी न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "celebrity news India",
+      "topic": "celebrity",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "cricket-0600-02",
+      "slot": "06:00",
+      "title": "क्रिकेट न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Indian cricket team",
+      "topic": "cricket",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "bollywood-0600-03",
+      "slot": "06:00",
+      "title": "बॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood film set",
+      "topic": "bollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "tollywood-0600-04",
+      "slot": "06:00",
+      "title": "टॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Telugu film set",
+      "topic": "tollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "hollywood-0600-05",
+      "slot": "06:00",
+      "title": "हॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Hollywood film set",
+      "topic": "hollywood",
+      "origin": "world",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "celebrity-0600-06",
+      "slot": "06:00",
+      "title": "बॉलीवुड सेलिब्रिटी | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood celebrity",
+      "topic": "celebrity",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "cricket-0600-07",
+      "slot": "06:00",
+      "title": "IPL न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "IPL cricket stadium",
+      "topic": "cricket",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "bollywood-0600-08",
+      "slot": "06:00",
+      "title": "बॉलीवुड फिल्म | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood movie poster",
+      "topic": "bollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "tollywood-0600-09",
+      "slot": "06:00",
+      "title": "साउथ सिनेमा | Celebrity_newx",
+      "script": null,
+      "image_query": "South Indian film",
+      "topic": "tollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "hollywood-0600-10",
+      "slot": "06:00",
+      "title": "हॉलीवुड फिल्म | Celebrity_newx",
+      "script": null,
+      "image_query": "Hollywood movie",
+      "topic": "hollywood",
+      "origin": "world",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "celebrity-1100-01",
+      "slot": "11:00",
+      "title": "सेलिब्रिटी न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "celebrity news India",
+      "topic": "celebrity",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "cricket-1100-02",
+      "slot": "11:00",
+      "title": "क्रिकेट न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Indian cricket team",
+      "topic": "cricket",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "bollywood-1100-03",
+      "slot": "11:00",
+      "title": "बॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood film set",
+      "topic": "bollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "tollywood-1100-04",
+      "slot": "11:00",
+      "title": "टॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Telugu film set",
+      "topic": "tollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "hollywood-1100-05",
+      "slot": "11:00",
+      "title": "हॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Hollywood film set",
+      "topic": "hollywood",
+      "origin": "world",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "celebrity-1100-06",
+      "slot": "11:00",
+      "title": "बॉलीवुड सेलिब्रिटी | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood celebrity",
+      "topic": "celebrity",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "cricket-1100-07",
+      "slot": "11:00",
+      "title": "IPL न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "IPL cricket stadium",
+      "topic": "cricket",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "bollywood-1100-08",
+      "slot": "11:00",
+      "title": "बॉलीवुड फिल्म | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood movie poster",
+      "topic": "bollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "tollywood-1100-09",
+      "slot": "11:00",
+      "title": "साउथ सिनेमा | Celebrity_newx",
+      "script": null,
+      "image_query": "South Indian film",
+      "topic": "tollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "hollywood-1100-10",
+      "slot": "11:00",
+      "title": "हॉलीवुड फिल्म | Celebrity_newx",
+      "script": null,
+      "image_query": "Hollywood movie",
+      "topic": "hollywood",
+      "origin": "world",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "celebrity-1500-01",
+      "slot": "15:00",
+      "title": "सेलिब्रिटी न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "celebrity news India",
+      "topic": "celebrity",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "cricket-1500-02",
+      "slot": "15:00",
+      "title": "क्रिकेट न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Indian cricket team",
+      "topic": "cricket",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "bollywood-1500-03",
+      "slot": "15:00",
+      "title": "बॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood film set",
+      "topic": "bollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "tollywood-1500-04",
+      "slot": "15:00",
+      "title": "टॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Telugu film set",
+      "topic": "tollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "hollywood-1500-05",
+      "slot": "15:00",
+      "title": "हॉलीवुड न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "Hollywood film set",
+      "topic": "hollywood",
+      "origin": "world",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "celebrity-1500-06",
+      "slot": "15:00",
+      "title": "बॉलीवुड सेलिब्रिटी | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood celebrity",
+      "topic": "celebrity",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "cricket-1500-07",
+      "slot": "15:00",
+      "title": "IPL न्यूज़ | Celebrity_newx",
+      "script": null,
+      "image_query": "IPL cricket stadium",
+      "topic": "cricket",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "bollywood-1500-08",
+      "slot": "15:00",
+      "title": "बॉलीवुड फिल्म | Celebrity_newx",
+      "script": null,
+      "image_query": "Bollywood movie poster",
+      "topic": "bollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "tollywood-1500-09",
+      "slot": "15:00",
+      "title": "साउथ सिनेमा | Celebrity_newx",
+      "script": null,
+      "image_query": "South Indian film",
+      "topic": "tollywood",
+      "origin": "indian",
+      "hook": "",
+      "desc_extra": ""
+    },
+    {
+      "id": "hollywood-1500-10",
+      "slot": "15:00",
+      "title": "हॉलीवुड फिल्म | Celebrity_newx",
+      "script": null,
+      "image_query": "Hollywood movie",
+      "topic": "hollywood",
+      "origin": "world",
+      "hook": "",
+      "desc_extra": ""
+    }
+  ]
+}

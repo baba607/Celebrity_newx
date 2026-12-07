@@ -1,0 +1,24 @@
+# Generated output — never commit videos or fetched news
+output/
+*.mp4
+*.mov
+*.png
+!docs/*.png
+
+# Secrets / credentials — NEVER commit these
+.env
+*.pem
+*.key
+*token*.json
+*credentials*.json
+client_secret*.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db

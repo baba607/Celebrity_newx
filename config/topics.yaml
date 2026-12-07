@@ -1,0 +1,81 @@
+# Celebrity_newx — news topics and mix
+# Language: Hindi (hi). All feeds, titles and video text are Hindi.
+
+language: hi
+language_code: hi-IN
+
+# Target mix for each video: 70% Indian news, 30% world news.
+mix:
+  indian_percent: 70
+  world_percent: 30
+
+# How fresh news must be (hours). Widened to 24h only if too few items.
+max_age_hours: 10
+fallback_max_age_hours: 24
+
+# Max items per video.
+max_items: 6
+
+# WWE: only occasionally — at most 1 item, only in the 11:00 IST run,
+# and only if published in the last 24 hours. (No Indian wrestlers in WWE,
+# so it is not a daily topic.)
+wwe:
+  max_items: 1
+  only_in_run: "11:00"
+  max_age_hours: 24
+
+topics:
+  - name: celebrity
+    label_hi: "सेलिब्रिटी"
+    origin: indian
+    queries:
+      - "सेलिब्रिटी न्यूज़"
+      - "बॉलीवुड सेलिब्रिटी"
+  - name: cricket
+    label_hi: "क्रिकेट"
+    origin: indian
+    queries:
+      - "क्रिकेट न्यूज़"
+      - "भारतीय क्रिकेट टीम"
+      - "IPL"
+  - name: bollywood
+    label_hi: "बॉलीवुड"
+    origin: indian
+    queries:
+      - "बॉलीवुड न्यूज़"
+      - "बॉलीवुड फिल्म"
+  - name: tollywood
+    label_hi: "टॉलीवुड"
+    origin: indian
+    queries:
+      - "टॉलीवुड न्यूज़"
+      - "तेलुगु फिल्म"
+      - "साउथ सिनेमा"
+  - name: hollywood
+    label_hi: "हॉलीवुड"
+    origin: world
+    queries:
+      - "हॉलीवुड न्यूज़"
+  - name: wwe
+    label_hi: "WWE"
+    origin: world
+    occasional: true
+    queries:
+      - "WWE न्यूज़"
+
+# Free RSS sources — no API key needed.
+# Google News RSS (Hindi, India) is the primary source; BBC Hindi is a backup.
+sources:
+  - name: google_news
+    type: google_news_rss
+    hl: hi
+    gl: IN
+    ceid: IN:hi
+  - name: bbc_hindi
+    type: rss
+    url: "https://feeds.bbci.co.uk/hindi/rss.xml"
+    origin: world
+    topics:
+      - celebrity
+      - hollywood
+      - wwe
