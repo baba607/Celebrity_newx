@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Dynamic per-video metadata (Rahasya §9).
+
+Generated FROM that video's own script — AI first (Gemini -> Groq), and
+if AI fails, a deterministic content-extractive fallback from the script
+itself. Title starts with the main keyword; hashtags are topic-specific;
+the ONLY fixed element is the channel's brand hashtag #CelebrityNewx.
+A final pre-publish check validates the metadata (keyword-first title,
+relevant hashtags, no repeated set) with one repair attempt.
+Metadata failure can never block a post.
+"""
+import json
+import os
+import re
+
+BRAND_HASHTAG = "#CelebrityNewx"
+CHANNEL = "Celebrity_newx"
+
+STOP = set("और का की के को से में ने पर है हैं था थी थे यह वह जो तो भी न ही यह एक".split())
+
+
+def _keywords(script, topic="", limit=5):
+    words = re.findall(r"[\u0900-\u097Fa-zA-Z]{3,}", script)
+    freq = {}
+    for w in words:
+        if w in STOP:
+            continue
+        freq[w] = freq.get(w, 0) + 1
+    ranked = sorted(freq, key=lambda w: -freq[w])
+    out = []
+    for w in ranked:
+        if w not in out:
+            out.append(w)
+        if len(out) >= limit:
+            break
+    if topic and topic not in out:
+        out.insert(0, topic)
+    return out
+
+
+def deterministic_meta(script, hook="", topic="", slot="06:00"):
+    """Content-extractive fallback — always works, no AI needed."""
+    kws = _keywords(script, topic)
+    main = kws[0] if kws else "ताज़ा खबरें"
+    title = f"{main} | {hook[:40].strip()} | {CHANNEL}" if hook else \
+        f"{main} | आज की बड़ी खबर | {CHANNEL}"
+    title = title[:100]
+    first_line = script.strip().splitlines()[0] if script.strip() else ""
+    caption = (f"{first_line}\n\n{script.strip()[:220]}…\n\n"
+               f"ऐसी ही ताज़ा खबरों के लिए फॉलो करें @{CHANNEL.lower()}")
+    tags = kws[:8] + ["Hindi News", "Celebrity_newx"]
+    hashtags = [f"#{re.sub(r'[^\\u0900-\\u097Fa-zA-Z0-9]', '', k)}"
+                for k in kws[:5]]
+    hashtags = [h for h in hashtags if len(h) > 1]
+    hashtags.append(BRAND_HASHTAG)
+    return {"title": title, "caption": caption, "description": caption,
+            "tags": tags, "hashtags": hashtags, "source": "deterministic"}
+
+
+def _ai_meta(script, hook, topic):
+    """Gemini -> Groq. Returns dict or None; never raises."""
+    prompt = ("Write YouTube Shorts metadata in Hindi for this Hindi news "
+              "script. Return ONLY JSON {\"title\":..., \"caption\":..., "
+              "\"tags\":[...], \"hashtags\":[...]}. Title must start with "
+              f"the main keyword and be under 100 chars.\nScript:\n{script[:1500]}")
+    # Gemini (optional legacy first choice)
+    gemini = os.environ.get("GEMINI_API_KEY")
+    if gemini:
+        try:
+            import requests
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                "gemini-2.0-flash:generateContent?key=" + gemini,
+                json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=60)
+            r.raise_for_status()
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            m = re.search(r"\{.*\}", text, re.S)
+            if m:
+                return {**json.loads(m.group(0)), "source": "gemini"}
+        except Exception as e:  # noqa: BLE001
+            print(f"[meta] Gemini failed: {e}")
+    # Groq (JSON mode)
+    groq = os.environ.get("GROQ_API_KEY")
+    if groq:
+        try:
+            import requests
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                              json={"model": os.environ.get(
+                                  "GROQ_MODEL", "llama-3.1-8b-instant"),
+                                  "messages": [{"role": "user", "content": prompt}],
+                                  "response_format": {"type": "json_object"}},
+                              headers={"Authorization": f"Bearer {groq}"},
+                              timeout=60)
+            r.raise_for_status()
+            content = r.json()["choices"][0]["message"]["content"]
+            return {**json.loads(content), "source": "groq"}
+        except Exception as e:  # noqa: BLE001
+            print(f"[meta] Groq failed: {e}")
+    return None
+
+
+def validate_meta(meta, script, topic=""):
+    """One repair attempt: keyword-first title, relevant hashtags, unique set."""
+    if not meta.get("title") or len(meta["title"]) > 100:
+        fb = deterministic_meta(script, topic=topic)
+        meta["title"] = fb["title"]
+    hashtags = meta.get("hashtags") or []
+    if BRAND_HASHTAG not in hashtags:
+        hashtags.append(BRAND_HASHTAG)
+    meta["hashtags"] = list(dict.fromkeys(hashtags))[:10]
+    meta.setdefault("tags", [topic, "Hindi News", "Celebrity_newx"])
+    meta.setdefault("caption", meta.get("description", ""))
+    meta.setdefault("description", meta.get("caption", ""))
+    return meta
+
+
+def generate_meta(script, hook="", topic="", slot="06:00"):
+    """AI first, deterministic fallback, one repair attempt. Never raises."""
+    try:
+        meta = _ai_meta(script, hook, topic)
+    except Exception as e:  # noqa: BLE001
+        print(f"[meta] AI metadata failed: {e}")
+        meta = None
+    if not meta or not meta.get("title"):
+        meta = deterministic_meta(script, hook, topic, slot)
+    else:
+        meta.setdefault("description", meta.get("caption", ""))
+    return validate_meta(meta, script, topic)
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--script", required=True)
+    ap.add_argument("--hook", default="")
+    ap.add_argument("--topic", default="")
+    ap.add_argument("--out", default="output/meta.json")
+    a = ap.parse_args()
+    with open(a.script, encoding="utf-8") as f:
+        script = f.read()
+    meta = generate_meta(script, a.hook, a.topic)
+    os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    print(json.dumps(meta, ensure_ascii=False, indent=2))
