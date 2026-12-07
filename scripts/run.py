@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Orchestrator (Rahasya §9), adapted for Celebrity_newx news slots.
+
+Flow per run:
+  1. Vault-first retry — retry vault entries missing on any platform.
+  2. Pick next ready topic (script != null, never posted twice).
+  3. Fetch latest news -> gen_scripts -> make_video -> gen_meta.
+  4. Vault the finished video, then publish YT / FB / IG (required).
+     Threads + Telegram are optional extras — their failure never fails.
+  5. Record in state.json; commit state back (workflow does the commit).
+Failure honesty: any YT/FB/IG failure = exit 1 and recorded in state.json.
+Never report success from a green run alone.
+"""
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gen_meta import generate_meta  # noqa: E402
+from vault import add_to_vault, pending_entries, mark_published, remove_entry, is_complete  # noqa: E402
+import publish_yt, publish_fb, publish_ig, publish_tg, publish_threads  # noqa: E402
+from post_comment import post_first_comments  # noqa: E402
+
+REQUIRED = ("youtube", "facebook", "instagram")
+PUBLISHERS = {"youtube": publish_yt.publish, "facebook": publish_fb.publish,
+              "instagram": publish_ig.publish,
+              "threads": publish_threads.publish, "telegram": publish_tg.publish}
+
+
+def load_json(path, default):
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return default
+
+
+def save_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def script_fingerprint(script):
+    return hashlib.sha256(script.encode("utf-8")).hexdigest()[:16]
+
+
+def pick_topic(bank, state, slot):
+    posted = {p.get("fingerprint") for p in state.get("posts", [])}
+    for t in bank.get("topics", []):
+        if t.get("slot") != slot or not t.get("script"):
+            continue
+        if script_fingerprint(t["script"]) in posted:
+            continue
+        return t
+    return None
+
+
+def publish_all(video, meta, dry_run):
+    """Returns (results dict, failed_required list)."""
+    results, failed = {}, []
+    for platform in ("youtube", "facebook", "instagram"):
+        try:
+            results[platform] = PUBLISHERS[platform](video, meta, dry_run)
+        except Exception as e:  # noqa: BLE001
+            results[platform] = f"FAILED: {e}"
+            failed.append(platform)
+            print(f"[run] {platform} FAILED: {e}", file=sys.stderr)
+    for platform in ("threads", "telegram"):
+        try:
+            results[platform] = PUBLISHERS[platform](video, meta, dry_run)
+        except Exception as e:  # noqa: BLE001
+            results[platform] = f"optional FAILED: {e}"
+            print(f"[run] {platform} (optional) failed: {e}", file=sys.stderr)
+    return results, failed
+
+
+def record(state, topic, slot, meta, results, failed):
+    state.setdefault("posts", []).append({
+        "topic_id": topic.get("id"), "slot": slot,
+        "title": meta.get("title", ""), "status": results,
+        "fingerprint": script_fingerprint(topic.get("script", "")),
+        "failed_required": failed})
+    save_json("state.json", state)
+
+
+def retry_vault(state, dry_run):
+    """Retry vault entries first. Returns True if a vault video was published.
+
+    Dry-run never consumes a vault entry: nothing is removed or recorded
+    as posted, so the same entry is retried for real later.
+    """
+    for entry in pending_entries():
+        print(f"[run] retrying vault entry {entry['topic_id']} slot {entry['slot']}")
+        results, failed = publish_all(entry["video"], entry["meta"], dry_run)
+        if dry_run:
+            print(f"[run] dry-run: vault entry {entry['topic_id']} kept, "
+                  "nothing recorded as posted")
+            return False
+        for platform, val in results.items():
+            if isinstance(val, str) and val not in ("dry-run",) and not val.startswith("FAILED"):
+                mark_published(entry, platform)
+        if not failed and is_complete({**entry, "status": {
+                p: True for p in REQUIRED}}):
+            remove_entry(entry)
+            print(f"[run] vault entry {entry['topic_id']} complete — removed from vault")
+        record(state, {"id": entry["topic_id"], "script": ""}, entry["slot"],
+               entry["meta"], results, failed)
+        if failed:
+            return False
+        return True
+    return False
+
+
+def run_slot(slot, dry_run):
+    bank = load_json("topics.json", {"topics": []})
+    state = load_json("state.json", {"posts": []})
+    if retry_vault(state, dry_run):
+        return 0
+
+    # Fresh news -> scripts for this slot.
+    subprocess.run([sys.executable, "scripts/fetch_news.py", "--config",
+                    "config/topics.yaml", "--out", "output/news.json",
+                    "--run", slot], check=True)
+    subprocess.run([sys.executable, "scripts/gen_scripts.py", "--news",
+                    "output/news.json", "--topics", "topics.json",
+                    "--out", "output/drafts.json", "--slot", slot], check=True)
+    bank = load_json("topics.json", {"topics": []})
+    topic = pick_topic(bank, state, slot)
+    if not topic:
+        print(f"ERROR: no ready script for slot {slot} — run script-drafts "
+              "first; never post filler", file=sys.stderr)
+        raise SystemExit(1)
+
+    video = f"output/video_{slot.replace(':', '')}.mp4"
+    subprocess.run([sys.executable, "scripts/make_video.py", "--drafts",
+                    "output/drafts.json", "--slot", slot, "--out", video],
+                   check=True)
+    meta = generate_meta(topic["script"], topic.get("hook", ""),
+                         topic.get("topic", topic.get("id", "")), slot)
+    save_json("output/meta.json", meta)
+
+    entry = add_to_vault(video, topic["id"], slot, meta)
+    results, failed = publish_all(video, meta, dry_run)
+    if dry_run:
+        # Dry-run must not consume the topic: keep the vault entry and
+        # record nothing as posted, so a live run can publish it later.
+        print(f"[run] DRY-RUN OK slot {slot} topic {topic['id']}: {results} "
+              "(vault entry kept, nothing recorded as posted)")
+        return 0
+    for platform, val in results.items():
+        if isinstance(val, str) and val != "dry-run" and not str(val).startswith("FAILED"):
+            mark_published(entry, platform)
+    if not failed:
+        remove_entry(entry)
+        ids = {p: v for p, v in results.items()
+               if isinstance(v, str) and v != "dry-run" and not v.startswith("FAILED")}
+        post_first_comments(ids)
+    record(state, topic, slot, meta, results, failed)
+    if failed:
+        print(f"[run] FAILED required platforms: {failed} — recorded in state.json",
+              file=sys.stderr)
+        return 1
+    print(f"[run] OK slot {slot} topic {topic['id']}: {results}")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--slot", default="06:00")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    sys.exit(run_slot(a.slot, a.dry_run))
+
+
+if __name__ == "__main__":
+    main()
