@@ -1,0 +1,110 @@
+# Celebrity_newx — daily Hindi news video (Rahasya setup, news slots)
+# 3 runs a day: 06:00, 11:00, 15:00 IST = 00:30, 05:30, 09:30 UTC.
+# Slot is decided by which cron triggered the run (github.event.schedule),
+# never by the clock alone. Manual dispatch accepts slot + dry_run.
+# First runs the offline unit-test gate — if tests fail, nothing is
+# built or posted. Vault-first retry, then build + publish, then state.json
+# is committed back. Any YT/FB/IG failure = exit 1 (never green-wash).
+name: Daily news video
+
+on:
+  schedule:
+    - cron: "30 0 * * *"    # 06:00 IST
+    - cron: "30 5 * * *"    # 11:00 IST
+    - cron: "30 9 * * *"    # 15:00 IST
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Slot (IST)"
+        required: false
+        default: "06:00"
+        type: choice
+        options: ["06:00", "11:00", "15:00"]
+      dry_run:
+        description: "Dry run (no posting)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  news-video:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+      FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+      THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+      YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+      YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+      GOOGLE_TTS_API_KEY: ${{ secrets.GOOGLE_TTS_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      KOKORO_TTS_VOICE: ${{ vars.KOKORO_TTS_VOICE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg + Devanagari fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+      - name: Preflight checks
+        run: python3 scripts/preflight.py
+        env:
+          DRY_RUN: ${{ inputs.dry_run || '0' }}
+      - name: Offline unit-test gate
+        run: python3 -m unittest discover -s tests -v
+      - name: Work out slot
+        id: slot
+        run: |
+          if [ -n "${{ inputs.slot }}" ]; then SLOT="${{ inputs.slot }}";
+          elif [ "${{ github.event.schedule }}" = "30 0 * * *" ]; then SLOT="06:00";
+          elif [ "${{ github.event.schedule }}" = "30 5 * * *" ]; then SLOT="11:00";
+          else SLOT="15:00"; fi
+          echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
+          echo "Run slot (IST): $SLOT"
+      - name: Run (vault-first -> build -> publish)
+        run: |
+          mkdir -p output
+          if [ "${{ inputs.dry_run }}" = "true" ]; then DRY="--dry-run"; else DRY=""; fi
+          python3 scripts/run.py --slot "${{ steps.slot.outputs.slot }}" $DRY
+      - name: Run summary
+        if: always()
+        run: python3 scripts/summary.py
+      - name: Upload video as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: news-video-${{ steps.slot.outputs.slot }}-${{ github.run_number }}
+          path: |
+            output/video_*.mp4
+            output/news.json
+            output/meta.json
+            output/summary.md
+          retention-days: 7
+      - name: Commit state.json back
+        if: always()
+        run: |
+          git config user.name "celebrity-newx-bot"
+          git config user.email "bot@celebrity-newx.local"
+          git add state.json topics.json
+          git diff --cached --quiet || git commit -m "State after ${{ steps.slot.outputs.slot }} run"
+          git push || echo "state commit push failed (check App install)"

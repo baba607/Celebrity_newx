@@ -1,0 +1,67 @@
+# Celebrity_newx — script drafts (news slots)
+# Writes scripts ~1.5h before each video slot, from the latest fetched news.
+# Crons (UTC): 23:00 (04:30 IST, before 06:00 video), 04:00 (09:30 IST,
+# before 11:00 video), 08:00 (13:30 IST, before 15:00 video).
+# Produces up to 4 drafts per run (2 used, stock added). If ready-script
+# stock per slot falls below 6, gen_scripts fills bank entries from news.
+name: Script drafts
+
+on:
+  schedule:
+    - cron: "0 23 * * *"
+    - cron: "0 4 * * *"
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "Slot (IST)"
+        required: false
+        default: "06:00"
+        type: choice
+        options: ["06:00", "11:00", "15:00"]
+
+permissions:
+  contents: write
+
+jobs:
+  drafts:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+      - name: Work out slot
+        id: slot
+        run: |
+          if [ -n "${{ inputs.slot }}" ]; then SLOT="${{ inputs.slot }}";
+          else HOUR=$(TZ=Asia/Kolkata date +%H);
+            if [ "$HOUR" -lt 8 ]; then SLOT="06:00";
+            elif [ "$HOUR" -lt 12 ]; then SLOT="11:00"; else SLOT="15:00"; fi; fi
+          echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
+      - name: Fetch latest Hindi news
+        run: |
+          mkdir -p output
+          python3 scripts/fetch_news.py --config config/topics.yaml \
+            --out output/news.json --run "${{ steps.slot.outputs.slot }}"
+      - name: Generate scripts (AI chain, QC + hook scoring)
+        run: |
+          python3 scripts/gen_scripts.py --news output/news.json \
+            --topics topics.json --out output/drafts.json \
+            --slot "${{ steps.slot.outputs.slot }}"
+      - name: Commit topics.json + drafts back
+        run: |
+          git config user.name "celebrity-newx-bot"
+          git config user.email "bot@celebrity-newx.local"
+          git add topics.json output/drafts.json
+          git diff --cached --quiet || git commit -m "Draft scripts for ${{ steps.slot.outputs.slot }} slot"
+          git push
