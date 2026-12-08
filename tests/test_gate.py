@@ -16,7 +16,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from hindi_numbers import number_to_hindi_words, convert_for_tts  # noqa: E402
-from gen_scripts import score_hook, qc_script, deterministic_script  # noqa: E402
+from gen_scripts import (score_hook, qc_script, deterministic_script,  # noqa: E402
+                         FILLER_PHRASES)
+from make_video import devanagari_to_roman  # noqa: E402
 from verify_news import (normalize_title, source_tier, verify_items,  # noqa: E402
                          select_top, load_verification_config)
 from gen_meta import deterministic_meta, validate_meta  # noqa: E402
@@ -73,11 +75,41 @@ class TestScriptQC(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_deterministic_from_news_only(self):
+        # Real facts in -> real facts out: movie name + date must appear,
+        # and no generic filler may be used to pad the script.
+        item = {"title": "जवान ने बॉक्स ऑफिस पर रिकॉर्ड तोड़ा, पहले हफ्ते में "
+                         "500 करोड़ की कमाई - ABP News",
+                "description": "शाहरुख खान की फिल्म जवान ने पहले हफ्ते में "
+                               "500 करोड़ रुपये की कमाई की है। फिल्म को "
+                               "दर्शकों से जबरदस्त प्रतिक्रिया मिली है।",
+                "source": "ABP News", "url": "https://example.com/x",
+                "published_at": "2026-12-08T00:00:00Z"}
+        out = deterministic_script(item, "bollywood")
+        self.assertIsNotNone(out)
+        self.assertIn("जवान", out["script"])
+        self.assertIn("500 करोड़", out["script"])
+        self.assertIn("8 दिसंबर 2026", out["script"])
+        self.assertIn("ABP News", out["script"])
+        for phrase in FILLER_PHRASES:
+            self.assertNotIn(phrase, out["script"])
+
+    def test_deterministic_skips_factless_item(self):
+        # Bare headline, no numbers, no description -> no script at all,
+        # never a padded filler video.
         item = {"title": "IPL में बड़ा उलटफेर", "source": "News18 Hindi",
                 "url": "https://example.com/x", "published_at": "2026-12-07T00:00:00Z"}
-        out = deterministic_script(item, "cricket")
-        self.assertIn("IPL में बड़ा उलटफेर", out["script"])
-        self.assertTrue(600 <= len(out["script"]) <= 1250, len(out["script"]))
+        self.assertIsNone(deterministic_script(item, "cricket"))
+
+    def test_roman_transliteration(self):
+        # Kokoro must never be fed Devanagari (it appends an "anus"
+        # sound); romanized output must contain no Devanagari chars.
+        roman = devanagari_to_roman("बॉलीवुड से बड़ी खबर है। आईपीएल 2027")
+        self.assertNotRegex(roman, r"[\u0900-\u097F]")
+        self.assertIn("IPL", roman)
+        self.assertIn("2027", roman)
+        self.assertIn("khabar", roman)
+        self.assertEqual(devanagari_to_roman("भारत ने ऑस्ट्रेलिया को हराया।"),
+                         "bhaarat ne ostreliyaa ko haraayaa.")
 
 
 class TestMeta(unittest.TestCase):
@@ -258,9 +290,13 @@ class TestVerifyNews(unittest.TestCase):
                             for s in selected))
 
     def test_developing_script_marks_unconfirmed(self):
-        item = self._item("फिल्म A का ट्रेलर रिलीज़", "ABP News")
+        item = self._item("फिल्म जवान का ट्रेलर 8 दिसंबर को रिलीज़ होगा",
+                          "ABP News")
+        item["description"] = ("शाहरुख खान की फिल्म जवान का ट्रेलर "
+                               "8 दिसंबर को रिलीज़ होगा।")
         item["verification_status"] = "DEVELOPING"
         out = deterministic_script(item, "bollywood")
+        self.assertIsNotNone(out)
         self.assertIn("कहा जाता है", out["script"])
         self.assertIn("पूरी पुष्टि अभी बाकी", out["script"])
 

@@ -163,48 +163,148 @@ def _try_groq(prompt):
     return None
 
 
+# Generic filler that must NEVER appear in a deterministic script.
+# A script with no real facts is skipped, never padded with these.
+FILLER_PHRASES = (
+    "सोशल मीडिया पर भी लोगों की अलग-अलग राय",
+    "पूरी सच्चाई अभी सामने आनी बाकी है",
+    "हर नई जानकारी पर हमारी नज़र",
+    "जैसे ही कोई नया अपडेट आता है",
+    "आने वाले दिनों में इस पर और बड़े अपडेट",
+    "फिलहाल इतना ही कहा जा सकता है",
+    "यह खबर अभी सबसे ज़्यादा चर्चा में है",
+    "हर किसी के लिए जानना ज़रूरी है",
+)
+
+_HINDI_MONTHS = ("", "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
+                 "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर")
+
+
+def clean_title(title):
+    """Strip the trailing ' - Source' suffix Google News adds."""
+    t = (title or "").strip()
+    t = re.sub(r"\s+[-–—]\s+[^-–—]{2,40}$", "", t).strip()
+    return t
+
+
+def hindi_date(iso):
+    """'2026-12-08T...' -> '8 दिसंबर 2026'. '' when unparsable."""
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        return f"{dt.day} {_HINDI_MONTHS[dt.month]} {dt.year}"
+    except (ValueError, TypeError, IndexError):
+        return ""
+
+
+def has_specific_facts(item):
+    """True only when the item carries something concrete to say:
+    a number/date in the title or description, or a real description
+    snippet (>= 60 chars). A bare headline with no facts is skipped."""
+    title = clean_title(item.get("title", ""))
+    desc = (item.get("description", "") or "").strip()
+    if re.search(r"\d", title) or re.search(r"\d", desc):
+        return True
+    return len(desc) >= 60
+
+
+def _split_clauses(text):
+    """Split a headline/description into factual clauses (sentences).
+
+    Drops truncation fragments: Google News titles are often cut mid-word
+    ("...पर भ...") — a clause whose last word is a single character is
+    a cut-off fragment, not a fact."""
+    # Split on sentence punctuation and on spaced dashes only: a bare
+    # hyphen joins movie names in headlines ("जानें- रामायण- वृषकर्मा"),
+    # and splitting there would lose the names.
+    parts = re.split(r"[।:;,–—]\s*|\s+[-–—]\s+", text)
+    out = []
+    for p in parts:
+        p = re.sub(r"\s+", " ", p).strip(" .।,")
+        p = re.sub(r"\.{2,}\s*$", "", p).strip()
+        if len(p) < 12 or p in out:
+            continue
+        last = p.rsplit(" ", 1)[-1]
+        if len(last) <= 1 and not last.isdigit():
+            continue  # ends in a 1-char fragment ("...पर भ") — cut off
+        out.append(p)
+    return out
+
+
+def _desc_is_redundant(desc, title):
+    """Google News RSS descriptions are usually just the title repeated
+    (+ source name). If >=80% of the description's words are already in
+    the title, it adds no facts — ignore it instead of repeating the
+    headline as a 'new' sentence."""
+    words = re.findall(r"[\w\u0900-\u097F]+", desc.lower())
+    if not words:
+        return True
+    title_words = set(re.findall(r"[\w\u0900-\u097F]+", title.lower()))
+    return sum(1 for w in words if w in title_words) / len(words) >= 0.8
+
+
 def deterministic_script(news_item, topic):
     """Fallback built ONLY from the fetched news item — nothing invented.
+
+    Every sentence comes from the item's title, its description snippet,
+    its source, or its published date. If the item carries no specific
+    facts (no names/dates/numbers, no description), returns None — the
+    caller skips it instead of padding a video with generic filler.
 
     DEVELOPING stories (not fully confirmed) are framed with
     "कहा जाता है..." and an explicit not-yet-confirmed line, never
     presented as confirmed fact.
     """
-    title = news_item.get("title", "").strip()
+    if not has_specific_facts(news_item):
+        print(f"[gen] skipping fact-less item: "
+              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
+        return None
+    title = clean_title(news_item.get("title", ""))
+    desc = (news_item.get("description", "") or "").strip()
+    if _desc_is_redundant(desc, title):
+        desc = ""
     source = news_item.get("source", "खबर")
+    date = hindi_date(news_item.get("published_at", ""))
     developing = news_item.get("verification_status") == "DEVELOPING" or \
         news_item.get("status") == "DEVELOPING"
-    # Hook = first clause of the headline, shortened to a stopper line.
-    # No facts are added or changed — only the headline is trimmed.
-    hook = re.split(r"\s[-–—:]\s", title)[0].strip()
-    hook = re.split(r"[।,]", hook)[0].strip() or hook
+    clauses = _split_clauses(title)
+    # Hook = first substantial clause (a bare label like "Box Office"
+    # is not a hook); shortened to a stopper line.
+    hook = next((c for c in clauses if len(c) >= 15), clauses[0]
+                if clauses else title)
     if len(hook) > 55:
         hook = hook[:55].rsplit(" ", 1)[0].strip()
     hook = hook + "..." if not hook.endswith(("...", "?", "।")) else hook
-    developing_note = (
-        "कहा जाता है कि इस खबर की पूरी पुष्टि अभी बाकी है, इसलिए इसे "
-        "पक्की खबर नहीं, बल्कि चर्चा में चल रही खबर के तौर पर देखिए। "
-    ) if developing else ""
-    body = (
-        f"{title} {source} की खबर के मुताबिक, यह खबर अभी सबसे ज़्यादा "
-        "चर्चा में है। " + developing_note +
-        "इस खबर से जुड़ी हर नई जानकारी पर हमारी नज़र बनी हुई है, "
-        "और जैसे ही कोई नया अपडेट आता है, हम आप तक सबसे पहले पहुँचाएँगे। "
-        "इस खबर को लेकर सोशल मीडिया पर भी लोगों की अलग-अलग राय देखने को मिल रही है। "
-        "कुछ लोग इसे बड़ी खबर बता रहे हैं, तो कुछ का कहना है कि पूरी सच्चाई "
-        "अभी सामने आनी बाकी है। कहा जाता है कि आने वाले दिनों में इस पर और "
-        "बड़े अपडेट सामने आ सकते हैं। फिलहाल इतना ही कहा जा सकता है कि यह खबर "
-        "हर किसी के लिए जानना ज़रूरी है।"
-    )
-    script = hook + "\n" + body + (
-        "\nआपको क्या लगता है, इस खबर का असली असर क्या होगा? कमेंट में अपनी राय "
-        "ज़रूर बताइए, और ऐसी ही ताज़ा खबरों के लिए Celebrity_newx को फॉलो करें।")
-    # Pad/trim into QC range using only the news title (no invented facts).
-    while len(script) < 820:
-        script = script.replace("। फिलहाल", f"। {title} फिलहाल", 1) \
-            if "। फिलहाल" in script else script + f" {title}"
-        if len(script) > 1250:
-            break
+    # Body: every sentence is a fact from the item itself.
+    sentences = []
+    for clause in clauses:
+        sentences.append(clause + "।")
+    title_words = set(re.findall(r"[\w\u0900-\u097F]+", title.lower()))
+    for sent in re.split(r"[।.]\s*", desc):
+        sent = re.sub(r"\s+", " ", sent).strip(" .।,")
+        if len(sent) < 20 or sent in sentences:
+            continue
+        sent_words = re.findall(r"[\w\u0900-\u097F]+", sent.lower())
+        # A description sentence that only restates the headline adds
+        # nothing — skip it instead of repeating the title.
+        if sent_words and sum(1 for w in sent_words if w in title_words) \
+                / len(sent_words) >= 0.7:
+            continue
+        sentences.append(sent + "।")
+    if date:
+        sentences.append(f"यह खबर {source} पर {date} को छपी है।")
+    else:
+        sentences.append(f"यह खबर {source} की है।")
+    if developing:
+        sentences.append(
+            "कहा जाता है कि इस खबर की पूरी पुष्टि अभी बाकी है, "
+            "इसलिए इसे चर्चा में चल रही खबर के तौर पर सुनिए।")
+    # CTA: question linked to this story's own subject (the hook clause).
+    subject = hook.rstrip(".…।")
+    cta = (f"आपको क्या लगता है, {subject} को लेकर आगे क्या होगा? "
+           "कमेंट में अपनी राय ज़रूर बताइए, और ऐसी ही ताज़ा खबरों के "
+           "लिए Celebrity_newx को फॉलो करें।")
+    script = hook + "\n" + " ".join(sentences) + "\n" + cta
     return {"hook": hook, "desc_extra": f"{title} — {source}",
             "script": script[:1250], "stock_query": topic}
 
@@ -238,6 +338,8 @@ def generate_script(news_item, topic):
     print("[gen] all AI providers failed — deterministic news fallback",
           file=sys.stderr)
     out = deterministic_script(news_item, topic)
+    if out is None:
+        return None  # fact-less item: skipped, never padded with filler
     out["source"] = "deterministic"
     return out
 
@@ -299,6 +401,8 @@ def main():
     for item in items[:4]:
         topic = item.get("topic", "celebrity")
         out = generate_script(item, topic)
+        if out is None:
+            continue  # fact-less item: no script, no video from it
         out["topic_id"] = f"news-{item.get('published_at','')[:10]}-{topic}"
         out["slot"] = a.slot
         out["news_url"] = item.get("url", "")
@@ -308,6 +412,11 @@ def main():
         drafts.append(out)
         print(f"[{topic}] hook verdict "
               f"{score_hook(out['hook'])['verdict']} source={out.get('source')}")
+    if not drafts:
+        print("ERROR: no usable script could be built — every item was "
+              "fact-less or rejected; no video will be padded with filler",
+              file=sys.stderr)
+        raise SystemExit(1)
     # Fill matching bank entries (script:null seeding) with these scripts.
     for d in drafts:
         for t in bank.get("topics", []):

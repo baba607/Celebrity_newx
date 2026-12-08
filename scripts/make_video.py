@@ -3,8 +3,11 @@
 
 Canvas 1080x1920, 30fps, H.264 MP4, 60-90 seconds.
 TTS chain (first success wins; video never stops for TTS):
-  1. Kokoro-82M PRIMARY via kokoro-onnx, voice hm_omega (KOKORO_TTS_VOICE)
-  2. Google Cloud TTS, voice hi-IN-Neural2-B (GOOGLE_TTS_VOICE)
+  1. Google Cloud TTS, voice hi-IN-Neural2-B (GOOGLE_TTS_VOICE) — only
+     when GOOGLE_TTS_API_KEY is set; it handles Devanagari natively.
+  2. Kokoro-82M via kokoro-onnx, voice hm_omega (KOKORO_TTS_VOICE),
+     fed ROMAN Hindi: Devanagari-direct Kokoro appends an "anus/enus"
+     sound at the end of every utterance (verified by transcription).
   3. edge-tts, voice hi-IN-MadhurNeural, rate +1% (TTS_RATE), pitch -2Hz (TTS_PITCH)
 Narration is sentence-by-sentence; digits are converted for TTS only
 (see hindi_numbers.py) — captions always show the original digits.
@@ -113,6 +116,96 @@ def sentences(script):
     return [s.strip() for s in re.split(r"(?<=[।.!?])\s+", script.strip()) if s.strip()]
 
 
+# --- Devanagari -> Roman (Hinglish) transliteration -----------------------
+# Kokoro's Devanagari handling appends an "anus/enus" sound at the end of
+# EVERY Hindi utterance (verified by transcription), while the SAME
+# sentence in Roman letters is clean. So Kokoro is always fed Roman
+# Hindi; captions still show the original Devanagari. Google TTS and
+# edge-tts handle Devanagari natively and are NOT romanized.
+_DEV_RE = re.compile(r"[\u0900-\u097F]+")
+_ROMAN_CONS = {
+    'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n',
+    'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n',
+    'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n',
+    'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n',
+    'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm',
+    'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh',
+    'स': 's', 'ह': 'h', 'क्ष': 'ksh', 'त्र': 'tr', 'ज्ञ': 'gy',
+    'क़': 'q', 'ख़': 'kh', 'ग़': 'g', 'ज़': 'z', 'फ़': 'f',
+    'ड़': 'r', 'ढ़': 'rh',
+}
+_ROMAN_VOWEL = {'अ': 'a', 'आ': 'aa', 'इ': 'i', 'ई': 'ee', 'उ': 'u',
+                'ऊ': 'oo', 'ऋ': 'ri', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o',
+                'औ': 'au', 'ऑ': 'o', 'ऍ': 'e'}
+_ROMAN_SIGN = {'ा': 'aa', 'ि': 'i', 'ी': 'ee', 'ु': 'u', 'ू': 'oo',
+               'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au',
+               'ॉ': 'o'}
+# Acronyms spoken letter-by-letter (आईपीएल -> IPL, not "aaipeeel").
+_ROMAN_ACRONYMS = {'आईपीएल': 'IPL', 'बीसीसीआई': 'BCCI', 'आरसीबी': 'RCB',
+                    'सीएसके': 'CSK', 'एमआई': 'MI', 'केकेआर': 'KKR',
+                    'आरआर': 'RR', 'एसआरएच': 'SRH', 'डीसी': 'DC',
+                    'पीबीकेएस': 'PBKS', 'जीटी': 'GT', 'एलएसजी': 'LSG',
+                    'पीएम': 'PM', 'सीएम': 'CM', 'बीजेपी': 'BJP',
+                    'यूपी': 'UP', 'एमपी': 'MP', 'टी20': 'T20'}
+
+
+def _roman_word(w):
+    """Transliterate one Devanagari word to Roman Hindi."""
+    if w in _ROMAN_ACRONYMS:
+        return _ROMAN_ACRONYMS[w]
+    out = []
+    i, n = 0, len(w)
+    pending_a = False  # previous consonant waiting for its inherent 'a'
+    while i < n:
+        ch = w[i]
+        if i + 1 < n and w[i + 1] == '़' and ch + '़' in _ROMAN_CONS:
+            if pending_a:
+                out.append('a')
+            out.append(_ROMAN_CONS[ch + '़'])
+            pending_a = True
+            i += 2
+            continue
+        if ch in _ROMAN_CONS:
+            if pending_a:
+                out.append('a')
+            out.append(_ROMAN_CONS[ch])
+            pending_a = True
+        elif ch in _ROMAN_VOWEL:
+            if pending_a:
+                out.append('a')
+                pending_a = False
+            out.append(_ROMAN_VOWEL[ch])
+            if i + 1 < n and w[i + 1] == '़':  # ऑ / ऍ decomposed form
+                i += 1
+        elif ch in _ROMAN_SIGN:  # vowel sign replaces the inherent 'a'
+            pending_a = False
+            out.append(_ROMAN_SIGN[ch])
+        elif ch == '्':  # virama: suppress inherent 'a'
+            pending_a = False
+        elif ch in ('ं', 'ँ'):  # anusvara / chandrabindu
+            pending_a = False
+            out.append('n')
+        elif ch == 'ः':
+            pending_a = False
+            out.append('h')
+        else:
+            if pending_a:
+                out.append('a')
+                pending_a = False
+            out.append(ch)
+        i += 1
+    # Word-final inherent 'a' is silent in Hindi (खबर -> khabar).
+    return ''.join(out)
+
+
+def devanagari_to_roman(text):
+    """Devanagari Hindi -> Roman (Hinglish) letters. Latin text, digits
+    and punctuation pass through unchanged; the Devanagari danda is
+    turned into a full stop so no Devanagari code point remains."""
+    text = text.replace("।", ".").replace("॥", ".")
+    return _DEV_RE.sub(lambda m: _roman_word(m.group(0)), text)
+
+
 # --- TTS chain -------------------------------------------------------------
 def _audio_duration(path):
     try:
@@ -180,9 +273,12 @@ def _ensure_kokoro_files(cache):
 
 
 def _tts_kokoro(text, out_path):
-    """Kokoro-82M primary, voice hm_omega. Downloads model files when
-    missing instead of silently skipping; only skips if the download
-    genuinely fails."""
+    """Kokoro-82M, voice hm_omega. Downloads model files when missing
+    instead of silently skipping; only skips if the download genuinely
+    fails. Text is romanized first: Devanagari fed straight to Kokoro
+    appends an 'anus/enus' sound at the end of every utterance, while
+    the same sentence in Roman letters is clean (verified by
+    transcription)."""
     try:
         from kokoro_onnx import Kokoro
     except ImportError:
@@ -194,7 +290,8 @@ def _tts_kokoro(text, out_path):
         return False
     try:
         kokoro = Kokoro(model, voices)
-        samples, sr = kokoro.create(text, voice=KOKORO_VOICE, speed=1.0)
+        samples, sr = kokoro.create(devanagari_to_roman(text),
+                                    voice=KOKORO_VOICE, speed=1.0)
         import soundfile as sf
         sf.write(out_path, samples, sr)
         return os.path.exists(out_path) and os.path.getsize(out_path) > 0
@@ -253,10 +350,18 @@ def _tts_edge(text, out_path):
 
 
 def tts_sentence(text, out_path):
-    """One sentence, first-success chain. Returns True if audio was made."""
+    """One sentence, first-success chain. Returns True if audio was made.
+
+    Google TTS (hi-IN-Neural2-B) handles Devanagari natively and is
+    PRIMARY whenever GOOGLE_TTS_API_KEY is set. Otherwise Kokoro
+    (romanized Hindi — never Devanagari-direct, see _tts_kokoro), then
+    edge-tts (Devanagari) as the last resort."""
     spoken = convert_for_tts(text)
-    for name, fn in (("Kokoro", _tts_kokoro), ("Google", _tts_google),
-                     ("edge-tts", _tts_edge)):
+    chain = []
+    if os.environ.get("GOOGLE_TTS_API_KEY"):
+        chain.append(("Google", _tts_google))
+    chain += [("Kokoro", _tts_kokoro), ("edge-tts", _tts_edge)]
+    for name, fn in chain:
         if fn(spoken, out_path):
             print(f"[tts] {name} OK for: {text[:40]}…")
             return True

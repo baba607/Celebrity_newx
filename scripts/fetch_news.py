@@ -11,7 +11,9 @@ Mix target (config/topics.yaml): 70% Indian / 30% world news, latest only.
 WWE is occasional: at most 1 item, only in the 11:00 IST run, < 24h old.
 """
 import argparse
+import html
 import json
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -24,6 +26,18 @@ import yaml  # PyYAML, see requirements.txt
 USER_AGENT = "CelebrityNewxNewsBot/1.0 (+https://github.com/baba607/Celebrity_newx)"
 
 
+def clean_description(raw):
+    """RSS <description> is a snippet (often with HTML). Strip tags and
+    entities so scripts have real facts to use, not markup."""
+    if not raw:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", raw)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    # Google News sometimes prefixes the snippet with the source name.
+    return text
+
+
 def parse_rss(xml_bytes):
     """Parse an RSS/Atom feed with the stdlib. Returns list of dicts."""
     root = ET.fromstring(xml_bytes)
@@ -34,9 +48,11 @@ def parse_rss(xml_bytes):
         link = (item.findtext("link") or "").strip()
         pub = (item.findtext("pubDate") or "").strip()
         source = (item.findtext("source") or "").strip()
+        desc = clean_description(item.findtext("description") or "")
         if title and link:
             items.append({"title": title, "url": link,
-                          "published_raw": pub, "source": source})
+                          "published_raw": pub, "source": source,
+                          "description": desc})
     # Atom fallback
     if not items:
         ns = {"a": "http://www.w3.org/2005/Atom"}
@@ -45,9 +61,12 @@ def parse_rss(xml_bytes):
             link_el = entry.find("a:link", ns)
             link = link_el.get("href", "") if link_el is not None else ""
             pub = (entry.findtext("a:updated", namespaces=ns) or "").strip()
+            desc = clean_description(
+                entry.findtext("a:summary", namespaces=ns) or "")
             if title and link:
                 items.append({"title": title, "url": link,
-                              "published_raw": pub, "source": ""})
+                              "published_raw": pub, "source": "",
+                              "description": desc})
     return items
 
 
@@ -93,6 +112,7 @@ def fetch_all(cfg, run, cutoff):
         seen_titles.add(title.lower())
         collected.append({
             "title": title,
+            "description": item.get("description", ""),
             "source": item.get("source") or "Google News",
             "url": url,
             "published_at": dt.isoformat(),
