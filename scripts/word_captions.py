@@ -32,8 +32,31 @@ def whisper_word_timings(audio_path, script, model="tiny"):
         return []
     try:
         model_obj = WhisperModel(model, device="cpu", compute_type="int8")
-        segments, _ = model_obj.transcribe(audio_path, language="hi",
-                                           word_timestamps=True)
+        try:
+            segments, _ = model_obj.transcribe(audio_path, language="hi",
+                                               word_timestamps=True)
+        except TypeError as e:
+            # faster-whisper 1.0.3 calls av.open(..., metadata_errors="ignore");
+            # PyAV < 11 does not accept that kwarg, raising
+            # "open() got an unexpected keyword argument 'metadata_errors'".
+            # Requirements now pin av>=11, but if an old av is ever present,
+            # strip the kwarg and retry once instead of losing captions.
+            if "metadata_errors" not in str(e):
+                raise
+            print("[captions] old PyAV without metadata_errors — "
+                  "retrying without that option")
+            import av
+            _orig_open = av.open
+
+            def _open_no_meta(*args, **kwargs):
+                kwargs.pop("metadata_errors", None)
+                return _orig_open(*args, **kwargs)
+            av.open = _open_no_meta
+            try:
+                segments, _ = model_obj.transcribe(
+                    audio_path, language="hi", word_timestamps=True)
+            finally:
+                av.open = _orig_open
         stamps = []
         for seg in segments:
             for w in getattr(seg, "words", []) or []:

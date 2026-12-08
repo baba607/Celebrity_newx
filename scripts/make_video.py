@@ -124,24 +124,80 @@ def _audio_duration(path):
         return 0.0
 
 
+KOKORO_MODEL_URL = ("https://github.com/thewh1teagle/kokoro-onnx/releases/"
+                      "download/model-files-v1.0/kokoro-v1.0.onnx")
+KOKORO_VOICES_URL = ("https://github.com/thewh1teagle/kokoro-onnx/releases/"
+                      "download/model-files-v1.0/voices-v1.0.bin")
+
+
+def _download_file(url, dest, timeout=300):
+    """Download url -> dest (urllib, with a browser UA). True on success.
+
+    Verifies the file exists afterwards and is >1 MB; retries once.
+    """
+    import urllib.request
+    for attempt in (1, 2):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "CelebrityNewx/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp, \
+                    open(dest, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            size = os.path.getsize(dest)
+            if size > 1024 * 1024:
+                print(f"[tts] downloaded {os.path.basename(dest)} "
+                      f"({size / 1024 / 1024:.1f} MB)")
+                return True
+            print(f"[tts] download too small ({size} bytes): {url}")
+        except Exception as e:  # noqa: BLE001
+            print(f"[tts] download attempt {attempt} failed for {url}: {e}")
+        if os.path.exists(dest):
+            os.remove(dest)
+    return False
+
+
+def _ensure_kokoro_files(cache):
+    """Download Kokoro model files when missing. Returns (model, voices)
+    paths, or (None, None) if the download genuinely failed."""
+    model = os.path.join(cache, "kokoro-v1.0.onnx")
+    voices = os.path.join(cache, "voices-v1.0.bin")
+    os.makedirs(cache, exist_ok=True)
+    ok = True
+    if not (os.path.exists(model) and os.path.getsize(model) > 1024 * 1024):
+        print("[tts] Kokoro model missing — downloading kokoro-v1.0.onnx …")
+        ok = _download_file(KOKORO_MODEL_URL, model) and ok
+    if not (os.path.exists(voices) and os.path.getsize(voices) > 1024 * 1024):
+        print("[tts] Kokoro voices missing — downloading voices-v1.0.bin …")
+        ok = _download_file(KOKORO_VOICES_URL, voices) and ok
+    if not ok:
+        print("[tts] Kokoro model download FAILED — Kokoro will be skipped")
+        return None, None
+    return model, voices
+
+
 def _tts_kokoro(text, out_path):
-    """Kokoro-82M primary. Model files cached in ~/.cache/kokoro/."""
+    """Kokoro-82M primary, voice hm_omega. Downloads model files when
+    missing instead of silently skipping; only skips if the download
+    genuinely fails."""
     try:
         from kokoro_onnx import Kokoro
     except ImportError:
+        print("[tts] kokoro_onnx not installed — skipping Kokoro")
         return False
     cache = os.path.expanduser("~/.cache/kokoro")
-    model = os.path.join(cache, "kokoro-v1.0.onnx")
-    voices = os.path.join(cache, "voices-v1.0.bin")
-    if not (os.path.exists(model) and os.path.exists(voices)):
-        print("[tts] Kokoro model files not in ~/.cache/kokoro/ — skipping")
+    model, voices = _ensure_kokoro_files(cache)
+    if not model or not voices:
         return False
     try:
         kokoro = Kokoro(model, voices)
         samples, sr = kokoro.create(text, voice=KOKORO_VOICE, speed=1.0)
         import soundfile as sf
         sf.write(out_path, samples, sr)
-        return os.path.exists(out_path)
+        return os.path.exists(out_path) and os.path.getsize(out_path) > 0
     except Exception as e:  # noqa: BLE001
         print(f"[tts] Kokoro failed: {e}")
         return False
@@ -305,14 +361,34 @@ def music_track(slot, assets_dir="assets"):
     url = track.get("url", "")
     if not url:
         return ""
-    try:
-        os.makedirs(os.path.dirname(local), exist_ok=True)
-        import urllib.request
-        urllib.request.urlretrieve(url, local)
-        return local
-    except Exception as e:  # noqa: BLE001
-        print(f"[music] download failed: {e}")
-        return ""
+    # Try every track in the slot in order; Wikimedia Commons returns
+    # HTTP 403 to urllib's default "Python-urllib/..." User-Agent, so
+    # download with a browser-style UA. A failed track is skipped
+    # quietly — music must never spam the log or block the build.
+    for t in tracks:
+        u = t.get("url", "")
+        if not u:
+            continue
+        dest = os.path.join(assets_dir, "music",
+                            os.path.basename(t.get("file", "track.mp3")))
+        if os.path.exists(dest):
+            return dest
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            import urllib.request
+            req = urllib.request.Request(
+                u, headers={"User-Agent": "CelebrityNewx/1.0 (contact: celebrity_newx)"})
+            with urllib.request.urlopen(req, timeout=60) as resp, \
+                    open(dest, "wb") as f:
+                f.write(resp.read())
+            if os.path.getsize(dest) > 1024:
+                return dest
+            os.remove(dest)
+        except Exception:  # noqa: BLE001
+            if os.path.exists(dest):
+                os.remove(dest)
+            continue
+    return ""
 
 
 # --- main build ------------------------------------------------------------
