@@ -21,6 +21,11 @@ from agents.research_agent import extract_facts, enrich, fetch_article  # noqa: 
 from agents.verify_agent import build_seo, verify_and_seo  # noqa: E402
 from agents.insights_agent import learn  # noqa: E402
 from agents.pipeline import run_pipeline  # noqa: E402
+from article_body import (  # noqa: E402
+    bing_search_urls, extract_body_text, fetch_first, has_body_facts,
+    split_sentences,
+)
+from gen_scripts import deterministic_script  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 
@@ -129,6 +134,133 @@ class TestInsightsAgent(unittest.TestCase):
             self.assertTrue(out["report"]["weights_changed"])
             self.assertEqual(out["report"]["new_bucket_weights"]["box_office"], 17)
             self.assertEqual(out["report"]["new_bucket_weights"]["wwe_return"], 8)
+
+
+class TestArticleBody(unittest.TestCase):
+    """Full-story fetch: paragraph extraction, multi-source fallback,
+    Bing direct-URL extraction. No real network — fetchers are mocked
+    except the invalid-URL case (which must fail safe)."""
+
+    def test_paragraph_extraction_beats_nav_junk(self):
+        html_doc = ("<html><head><title>x</title></head><body>"
+                    "<nav>होम ई-पेपर Get App Sign in</nav>"
+                    "<script>var x = 1;</script>"
+                    "<p>श्रद्धा कपूर मुंबई के एक थिएटर में अचानक पहुंच गईं। "
+                    "दर्शकों ने उनके अभिनय की जमकर तारीफ की।</p>"
+                    "<p>फैंस से इतना प्यार देखकर वह रो पड़ीं, क्योंकि एक "
+                    "दर्शक ने कहा कि फिल्म देखकर उनकी मां बहुत रोई थीं।</p>"
+                    "</body></html>")
+        text = extract_body_text(html_doc)
+        self.assertIn("मुंबई के एक थिएटर", text)
+        self.assertIn("मां बहुत रोई", text)
+        self.assertNotIn("ई-पेपर", text)
+        self.assertNotIn("var x", text)
+
+    def test_google_news_url_is_never_fetched(self):
+        # CBMi links cannot resolve server-side; fetch returns "" fast.
+        self.assertEqual(
+            fetch_article("https://news.google.com/rss/articles/CBMi123"),
+            "")
+
+    def test_fetch_first_tries_second_source(self):
+        import unittest.mock as mock
+        import article_body
+        calls = []
+
+        def fake_fetch(url, timeout=15, max_chars=3000):
+            calls.append(url)
+            return "दूसरे सोर्स की पूरी खबर। " * 10 if "second" in url else ""
+
+        with mock.patch.object(article_body, "fetch_article",
+                               side_effect=fake_fetch):
+            text, used = article_body.fetch_first(
+                ["https://first.example/x", "https://second.example/y"])
+        self.assertIn("दूसरे सोर्स", text)
+        self.assertIn("second", used)
+        self.assertEqual(calls, ["https://first.example/x",
+                                 "https://second.example/y"])
+
+    def test_bing_rss_url_param_extraction(self):
+        import unittest.mock as mock
+        import article_body
+        rss = ('<rss><channel><item><title>खबर</title><link>'
+               'http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;'
+               'url=https%3A%2F%2Fwww.patrika.com%2Fnews%2Fx'
+               '</link></item></channel></rss>')
+        fake_resp = mock.MagicMock()
+        fake_resp.read.return_value = rss.encode()
+        fake_resp.__enter__.return_value = fake_resp
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+            urls = bing_search_urls("श्रद्धा कपूर ईठा", limit=3)
+        self.assertEqual(urls, ["https://www.patrika.com/news/x"])
+
+    def test_ellipsis_discourse_marker_splits_and_keeps_reason(self):
+        # "... तभी ..." is a truncated quote glued to the next
+        # sentence: split there, drop the dangling quote fragment,
+        # keep the real (reason) sentence on its own.
+        text = ("एक्ट्रेस ने कहा, 'मैं बहुत ज्यादा...' तभी एक दर्शक ने "
+                "बताया कि फिल्म देखकर उनकी मां भी काफी रोई थीं।")
+        sents = split_sentences(text)
+        self.assertEqual(len(sents), 1)
+        self.assertIn("मां भी काफी रोई", sents[0])
+        self.assertNotIn("मैं बहुत ज्यादा", sents[0])
+
+
+class TestFullStoryScript(unittest.TestCase):
+    """The script must tell the WHOLE story — KYA/KYU/KAB/KISNE —
+    from the article body, or the story is skipped."""
+
+    SHRADDHA_BODY = (
+        "श्रद्धा कपूर मुंबई के एक थिएटर में अचानक पहुंच गईं। "
+        "दर्शकों ने उनके अभिनय की जमकर तारीफ की। "
+        "फैंस से इतना प्यार और सम्मान देखकर श्रद्धा अपने आंसू नहीं रोक "
+        "पाईं और सबके सामने रोने लगीं, क्योंकि एक दर्शक ने बताया कि "
+        "फिल्म देखकर उनकी मां भी काफी रोई थीं। "
+        "इस पर श्रद्धा ने दर्शकों का शुक्रिया अदा करते हुए कहा कि यह "
+        "सम्मान और प्यार मेरे लिए बहुत मायने रखता है। "
+        "श्रद्धा कपूर की फिल्म 'ईठा' 4 दिसंबर 2026 को सिनेमाघरों में "
+        "रिलीज हुई है।")
+
+    def _shraddha_item(self):
+        return _item(
+            "थिएटर में फैंस के सामने रो पड़ीं श्रद्धा कपूर: दर्शकों की "
+            "तारीफ सुन छलके आंसू",
+            source="Dainik Bhaskar", topic="bollywood",
+            description="थिएटर में फैंस के सामने रो पड़ीं श्रद्धा कपूर")
+
+    def test_reason_from_body_is_in_script(self):
+        # (a) The WHY must survive into the script.
+        item = self._shraddha_item()
+        item["article_text"] = self.SHRADDHA_BODY
+        out = deterministic_script(item, "bollywood")
+        self.assertIsNotNone(out)
+        self.assertIn("मां भी काफी रोई", out["script"])
+        self.assertIn("ईठा", out["script"])
+        self.assertIn("4 दिसंबर 2026", out["script"])
+        self.assertGreaterEqual(len(out["script"]), 600)
+
+    def test_headline_only_story_is_skipped(self):
+        # (b) No body, no facts -> no script, never a padded video.
+        item = _item("IPL में बड़ा उलटफेर", source="News18 Hindi",
+                     topic="cricket")
+        self.assertIsNone(deterministic_script(item, "cricket"))
+        # Even with a one-line description and no body: still skipped.
+        item["description"] = "IPL में बड़ा उलटफेर हुआ।"
+        self.assertIsNone(deterministic_script(item, "cricket"))
+
+    def test_script_has_who_what_when_from_body(self):
+        # (c) Who/what/when come from the body, not the headline alone.
+        item = self._shraddha_item()
+        item["article_text"] = self.SHRADDHA_BODY
+        out = deterministic_script(item, "bollywood")
+        self.assertIsNotNone(out)
+        self.assertIn("श्रद्धा कपूर", out["script"])   # who
+        self.assertIn("मुंबई", out["script"])          # where
+        self.assertIn("8 दिसंबर 2026", out["script"])  # when (published)
+        self.assertIn("थिएटर", out["script"])          # what
+        for phrase in ("सोशल मीडिया पर भी लोगों की अलग-अलग राय",
+                       "पूरी सच्चाई अभी सामने आनी बाकी है"):
+            self.assertNotIn(phrase, out["script"])
 
 
 class TestPipeline(unittest.TestCase):

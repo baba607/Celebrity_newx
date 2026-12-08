@@ -17,18 +17,18 @@ Stdlib only. Runnable standalone:
       --out output/research.json
 """
 import argparse
-import html
 import json
 import os
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+from article_body import (  # noqa: E402
+    fetch_article as _fetch_article,
+    resolve_body,
+)
 
 HINDI_MONTHS = ("जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
                 "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर")
@@ -87,42 +87,39 @@ def extract_facts(text):
     return facts
 
 
-def fetch_article(url, timeout=10, max_chars=2000):
-    """Lightweight article-body fetch. Paywall-safe: any failure -> "".
-
-    Strips HTML, returns at most max_chars of clean text.
-    """
-    if not url:
-        return ""
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ctype = resp.headers.get("Content-Type", "")
-            if "text/html" not in ctype and "text/plain" not in ctype:
-                return ""
-            raw = resp.read(200000).decode("utf-8", errors="ignore")
-    except Exception:  # noqa: BLE001 - paywall/timeout/403: RSS facts only
-        return ""
-    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = html.unescape(text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:max_chars]
+def fetch_article(url, timeout=15, max_chars=3000):
+    """Article body via the shared article_body module (paragraph
+    extraction; Google News links are skipped — they cannot be
+    resolved server-side). "" on any failure. Kept as the public
+    name so existing callers/tests keep working."""
+    return _fetch_article(url, timeout=timeout, max_chars=max_chars)
 
 
 def enrich(item, fetch=True):
-    """Enrich one trend item with facts. Never invents facts."""
+    """Enrich one trend item with facts. Never invents facts.
+
+    Full story first: the item's own URL, then the other sources
+    carrying the same story (`evidence_urls` from verify dedup),
+    then a Bing News search for the headline (direct publisher
+    URLs). If NO source yields a body, the item keeps RSS facts
+    only and `article_fetched` is False — downstream, a story
+    without body facts is skipped, never padded into a video.
+    """
     base_text = f"{item.get('title', '')} {item.get('description', '')}"
     article_text = ""
+    article_url = ""
     article_fetched = False
     if fetch:
-        article_text = fetch_article(item.get("url", ""))
-        article_fetched = bool(article_text)
+        resolved = resolve_body(item, timeout=15, max_chars=3000)
+        article_text = resolved["article_text"]
+        article_url = resolved["article_url"]
+        article_fetched = resolved["article_fetched"]
     full_text = f"{base_text} {article_text}".strip()
     facts = extract_facts(full_text)
     return {
         **item,
         "article_text": article_text,
+        "article_url": article_url,
         "article_fetched": article_fetched,
         "facts": facts,
         "researched_at": datetime.now(timezone.utc).isoformat(),

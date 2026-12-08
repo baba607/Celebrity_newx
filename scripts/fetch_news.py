@@ -23,6 +23,9 @@ from email.utils import parsedate_to_datetime
 
 import yaml  # PyYAML, see requirements.txt
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from article_body import fetch_article  # noqa: E402
+
 USER_AGENT = "CelebrityNewxNewsBot/1.0 (+https://github.com/baba607/Celebrity_newx)"
 
 
@@ -210,6 +213,20 @@ def main():
         print("ERROR: no fresh news found at all — check the feeds",
               file=sys.stderr)
         raise SystemExit(1)
+
+    # Full story, not just the headline: try each selected item's own
+    # URL for its article body (direct publisher links only — Google
+    # News links are skipped inside fetch_article). A missing body
+    # does NOT drop the item here; the research agent retries with
+    # the other sources + Bing search, and gen_scripts skips any
+    # story that still has no body facts. Never blocks the slot.
+    for item in selected:
+        body = fetch_article(item.get("url", ""), timeout=15,
+                             max_chars=3000)
+        item["article_text"] = body
+        item["article_fetched"] = bool(body)
+        if body:
+            print(f"  [body] {len(body)} chars: {item['title'][:50]}")
 
     out = {
         "generated_at": now.isoformat(),

@@ -30,6 +30,12 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from article_body import (  # noqa: E402
+    find_quote_sentences, find_reason_sentences, has_body_facts,
+    split_sentences,
+)
+
 # --- provider chain (env overrides allowed per provider) -------------------
 OPENROUTER_MODELS = os.environ.get("OPENROUTER_MODEL",
     "nvidia/nemotron-3-ultra-550b-a55b:free,google/gemma-4-31b-it:free,"
@@ -47,10 +53,11 @@ SCRIPT_PROMPT = """You write Hindi news narration for a 60-90 second vertical vi
 Return ONLY one JSON object: {{"hook": "...", "desc_extra": "...", "script": "...", "stock_query": "..."}}.
 Rules:
 - script: Devanagari Hindi, 820-1000 characters. First line IS the hook (a 3-second stopper line, may open with "...").
+- The viewer must get the FULL news in the video itself — never tell them to go read it elsewhere. Answer in order: KYA hua (what happened), KYU hua (WHY — the reason, never skip it), KAB/KAHAN hua (when/where), KISNE kya kaha/kiya (who said/did what, with quotes where the article has them). Source attribution goes in the description, not as a "go read it there" line.
 - End with a smart CTA: a comment question linked to this story (different wording every time) + a follow appeal.
-- Use ONLY the facts in the news item below. No invented dates, names or numbers. Unconfirmed claims must be marked "कहा जाता है...".
+- Use ONLY the facts in the news item and article body below. No invented dates, names or numbers. Unconfirmed claims must be marked "कहा जाता है...".
 - One revelation roughly every 10 seconds. No flat encyclopedia tone.
-News item (title, source, published): {news}
+News item (title, source, published, article body): {news}
 Topic: {topic}
 """
 
@@ -352,14 +359,15 @@ def hindi_date(iso):
 
 
 def has_specific_facts(item):
-    """True only when the item carries something concrete to say:
-    a number/date in the title or description, or a real description
-    snippet (>= 60 chars). A bare headline with no facts is skipped."""
-    title = clean_title(item.get("title", ""))
+    """True only when the item carries enough to tell the FULL story:
+    the article body (or, failing that, the description) has at least
+    2 sentences AND a number/date, a reason marker, or a quote. A bare
+    headline with no facts is skipped — never a video from it."""
+    body = (item.get("article_text") or "").strip()
+    if body:
+        return has_body_facts(body)
     desc = (item.get("description", "") or "").strip()
-    if re.search(r"\d", title) or re.search(r"\d", desc):
-        return True
-    return len(desc) >= 60
+    return has_body_facts(desc)
 
 
 def _split_clauses(text):
@@ -385,38 +393,75 @@ def _split_clauses(text):
     return out
 
 
-def _desc_is_redundant(desc, title):
-    """Google News RSS descriptions are usually just the title repeated
-    (+ source name). If >=80% of the description's words are already in
-    the title, it adds no facts — ignore it instead of repeating the
-    headline as a 'new' sentence."""
-    words = re.findall(r"[\w\u0900-\u097F]+", desc.lower())
+def _body_text(news_item):
+    """Primary text for the script: the full article body when we
+    have it, else the RSS description. Returns (text, from_body)."""
+    body = (news_item.get("article_text") or "").strip()
+    if body:
+        return body, True
+    return (news_item.get("description", "") or "").strip(), False
+
+
+def _sentence_redundant(sent, title):
+    """True when >=70% of the sentence's words are already in the
+    title — it only restates the headline, adds no new fact."""
+    words = re.findall(r"[\w\u0900-\u097F]+", sent.lower())
     if not words:
         return True
     title_words = set(re.findall(r"[\w\u0900-\u097F]+", title.lower()))
-    return sum(1 for w in words if w in title_words) / len(words) >= 0.8
+    return sum(1 for w in words if w in title_words) / len(words) >= 0.7
+
+
+def _trim_to_length(parts, hook, cta, limit=1250):
+    """Drop lowest-priority sentences until the script fits: extra
+    KYA sentences first, then extra quotes, then extra reason lines
+    (always keep at least one reason sentence when present)."""
+    # parts: list of (priority, sentence) — lower priority dropped first.
+    # Priority: 0 = droppable first (extra what/quote), 1 = keep if
+    # possible (reason, when/where, date line), 2 = never drop.
+    def total(ps):
+        return len(hook) + 2 + sum(len(s) + 1 for _, s in ps) + len(cta) + 1
+    ps = list(parts)
+    while total(ps) > limit and any(p == 0 for p, _ in ps):
+        for i, (p, _) in enumerate(ps):
+            if p == 0:
+                del ps[i]
+                break
+    while total(ps) > limit and sum(1 for p, _ in ps if p == 1) > 2:
+        for i, (p, _) in enumerate(ps):
+            if p == 1:
+                del ps[i]
+                break
+    return [s for _, s in ps]
 
 
 def deterministic_script(news_item, topic):
     """Fallback built ONLY from the fetched news item — nothing invented.
 
-    Every sentence comes from the item's title, its description snippet,
-    its source, or its published date. If the item carries no specific
-    facts (no names/dates/numbers, no description), returns None — the
-    caller skips it instead of padding a video with generic filler.
+    The script must answer, in order, from the ARTICLE BODY (or the
+    description when no body was fetched):
+      KYA hua  — what happened (first body sentences)
+      KYU hua  — WHY it happened (reason sentences: क्योंकि/इसलिए/सुनकर...)
+      KAB/KAHAN — when/where (date/place sentences, else the source/date line)
+      KISNE kya kaha/kiya — who said/did what (quote sentences)
+    The viewer gets the FULL news in the video itself — the source is
+    named only in the description/meta, never as a "go read it there".
+
+    If no source yielded a body with real facts, returns None — the
+    caller skips the story instead of making a video from a bare
+    headline. If the composed script is under 600 chars it is
+    incomplete, so None is returned too — never padded with filler.
 
     DEVELOPING stories (not fully confirmed) are framed with
     "कहा जाता है..." and an explicit not-yet-confirmed line, never
     presented as confirmed fact.
     """
-    if not has_specific_facts(news_item):
-        print(f"[gen] skipping fact-less item: "
+    body, _from_body = _body_text(news_item)
+    if not has_body_facts(body):
+        print(f"[gen] skipping story with no body facts: "
               f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
         return None
     title = clean_title(news_item.get("title", ""))
-    desc = (news_item.get("description", "") or "").strip()
-    if _desc_is_redundant(desc, title):
-        desc = ""
     source = news_item.get("source", "खबर")
     date = hindi_date(news_item.get("published_at", ""))
     developing = news_item.get("verification_status") == "DEVELOPING" or \
@@ -429,36 +474,74 @@ def deterministic_script(news_item, topic):
     if len(hook) > 55:
         hook = hook[:55].rsplit(" ", 1)[0].strip()
     hook = hook + "..." if not hook.endswith(("...", "?", "।")) else hook
-    # Body: every sentence is a fact from the item itself.
-    sentences = []
+
+    # --- classify body sentences (deduped, title-redundant dropped) ---
+    # Each sentence belongs to exactly ONE bucket (priority: reason >
+    # quote > when > what) — a sentence that is both a reason and a
+    # quote (e.g. "...क्योंकि एक दर्शक ने बताया कि...") must appear
+    # ONCE, never twice.
+    seen, usable = set(), []
+    for sent in split_sentences(body):
+        if sent in seen:
+            continue
+        seen.add(sent)
+        if _sentence_redundant(sent, title):
+            continue
+        usable.append(sent)
+    reasons = [s for s in usable if s in find_reason_sentences(body)]
+    reason_set = set(reasons)
+    quotes = [s for s in usable if s in find_quote_sentences(body)
+              and s not in reason_set]
+    quote_set = set(quotes)
+    date_re = re.compile(r"\d{1,2}\s*(?:जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|"
+                         r"जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर)|"
+                         r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}")
+    when = [s for s in usable if date_re.search(s)
+            and s not in reason_set and s not in quote_set]
+    when_set = set(when)
+    what = [s for s in usable if s not in reason_set
+            and s not in quote_set and s not in when_set]
+    # Title clauses are item facts too — use them as extra KYA material
+    # when the body is thin (a thin-but-factual story must still reach
+    # 600 chars without invented filler). Skip clauses that restate a
+    # body sentence.
     for clause in clauses:
-        sentences.append(clause + "।")
-    title_words = set(re.findall(r"[\w\u0900-\u097F]+", title.lower()))
-    for sent in re.split(r"[।.]\s*", desc):
-        sent = re.sub(r"\s+", " ", sent).strip(" .।,")
-        if len(sent) < 20 or sent in sentences:
+        if any(_sentence_redundant(clause, s) for s in usable):
             continue
-        sent_words = re.findall(r"[\w\u0900-\u097F]+", sent.lower())
-        # A description sentence that only restates the headline adds
-        # nothing — skip it instead of repeating the title.
-        if sent_words and sum(1 for w in sent_words if w in title_words) \
-                / len(sent_words) >= 0.7:
-            continue
-        sentences.append(sent + "।")
+        if clause not in what:
+            what.append(clause)
+
+    # --- compose in order: KYA -> KYU -> KAB/KAHAN -> KISNE -----------
+    # (priority, sentence): 0 dropped first, 1 kept if possible.
+    parts = []
+    for s in what[:3]:
+        parts.append((0, s + "।"))
+    for s in reasons[:3]:
+        parts.append((1, s + "।"))
+    for s in when[:2]:
+        parts.append((1, s + "।"))
+    for s in quotes[:2]:
+        parts.append((0, s + "।"))
     if date:
-        sentences.append(f"यह खबर {source} पर {date} को छपी है।")
+        parts.append((2, f"यह खबर {source} पर {date} को छपी है।"))
     else:
-        sentences.append(f"यह खबर {source} की है।")
+        parts.append((2, f"यह खबर {source} की है।"))
     if developing:
-        sentences.append(
-            "कहा जाता है कि इस खबर की पूरी पुष्टि अभी बाकी है, "
-            "इसलिए इसे चर्चा में चल रही खबर के तौर पर सुनिए।")
+        parts.append((2, "कहा जाता है कि इस खबर की पूरी पुष्टि अभी "
+                         "बाकी है, इसलिए इसे चर्चा में चल रही खबर के "
+                         "तौर पर सुनिए।"))
     # CTA: question linked to this story's own subject (the hook clause).
     subject = hook.rstrip(".…।")
     cta = (f"आपको क्या लगता है, {subject} को लेकर आगे क्या होगा? "
            "कमेंट में अपनी राय ज़रूर बताइए, और ऐसी ही ताज़ा खबरों के "
            "लिए Celebrity_newx को फॉलो करें।")
+    sentences = _trim_to_length(parts, hook, cta)
     script = hook + "\n" + " ".join(sentences) + "\n" + cta
+    if len(script.strip()) < 600:
+        print(f"[gen] skipping incomplete story "
+              f"(script only {len(script.strip())} chars): "
+              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
+        return None
     return {"hook": hook, "desc_extra": f"{title} — {source}",
             "script": script[:1250], "stock_query": topic}
 
