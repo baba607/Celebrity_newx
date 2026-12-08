@@ -36,13 +36,15 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 BANK_PATH = os.path.join(REPO_ROOT, "data", "records.json")
 
 REPEAT_DAYS = 30
-CATEGORIES = ("world", "indian", "asian", "olympic", "football", "hockey", "cricket")
+CATEGORIES = ("world", "indian", "asian", "olympic", "football", "hockey", "cricket", "bollywood")
 
 BUCKET_TO_CATEGORY = {
     "cricket_match": "cricket", "cricket_records": "cricket",
     "cricket": "cricket", "hockey": "hockey", "football": "football",
     "olympic": "olympic", "indian": "indian", "asian": "asian",
-    "world": "world", "box_office": None, "bollywood_release": None,
+    "world": "world", "box_office": "bollywood",
+    "bollywood_release": "bollywood", "bollywood_records": "bollywood",
+    "bollywood": "bollywood",
     "celebrity": None, "wwe_return": None, "wwe_records": None,
 }
 
@@ -144,36 +146,74 @@ def pick_record(records, state, history, today, bucket=None):
     return pool[0]
 
 
+def record_hook(record):
+    """The hook for a record: Agent 7's curiosity gap (same rule as
+    news scripts — biggest number + withheld why/how, never the
+    headline restated). Falls back to the title when Agent 7 is
+    unavailable, so the evergreen agent stays standalone-runnable."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from script_agent import make_hook  # noqa: E402
+        return make_hook(record["who"], record["title"],
+                         f"{record['what']} {record['explanation']}")
+    except Exception:  # noqa: BLE001 - standalone fallback
+        return record["title"] + "।"
+
+
 def build_script(record):
     """600-1250 char Hindi script built ONLY from the record's verified
-    facts: hook (title), kya, kyu, kab/kahan, numbers, source. No filler."""
+    facts: hook (curiosity gap — see record_hook), kya, kyu, kab/kahan,
+    numbers. No filler.
+    The record's source is NEVER spoken or captioned — it lives only in
+    the result dict's "source" field (description credit)."""
     who = record["who"]
     what = record["what"]
     when = record["when"]
     where = record["where"]
     expl = record["explanation"]
-    source = record["source"]
-    hook = record["title"] + "।"
-    script = (
-        f"{hook} "
-        f"{who} ने {what} किया है। "
-        f"{expl} "
-        f"यह रिकॉर्ड {when} को {where} में बना था। "
-        f"यह जानकारी {source} के अनुसार है। "
-        f"ऐसे ही बड़े रिकॉर्ड्स की कहानियां जानने के लिए चैनल को फॉलो करें।"
-    )
+    hook = record_hook(record)
+    if record.get("format") == "list":
+        # Director top-list record: `what` already IS the ranked list
+        # ("5 सबसे बड़ी फिल्में — 1. पीके ..."), so read it out directly
+        # instead of the "{who} ने {what} किया है" template, which
+        # reads wrong for a list.
+        script = (
+            f"{hook} "
+            f"{what}। "
+            f"{expl} "
+            f"ये फिल्में {when} के बीच रिलीज़ हुईं। "
+            f"ऐसे ही बड़े रिकॉर्ड्स की कहानियां जानने के लिए चैनल को फॉलो करें।"
+        )
+    else:
+        script = (
+            f"{hook} "
+            f"{who} ने {what} किया है। "
+            f"{expl} "
+            f"यह रिकॉर्ड {when} को {where} में बना था। "
+            f"ऐसे ही बड़े रिकॉर्ड्स की कहानियां जानने के लिए चैनल को फॉलो करें।"
+        )
     script = " ".join(script.split())
     if len(script) < 600:
         # Pad ONLY with generic record-context lines (never invented
         # facts about this record) until the script reaches 600 chars.
-        fillers = [
-            "यही वजह है कि यह रिकॉर्ड आज भी खेलों के इतिहास में सबसे "
-            "खास माना जाता है, और आने वाले सालों में भी इसे तोड़ना "
-            "लगभग नामुमकिन माना जाता है।",
-            "दुनिया भर के खिलाड़ी आज भी इसी रिकॉर्ड को अपना लक्ष्य "
-            "मानते हैं, क्योंकि इसे हासिल करना खेल के सबसे बड़े "
-            "सपनों में से एक है।",
-        ]
+        if record.get("category") == "bollywood":
+            fillers = [
+                "यही वजह है कि यह रिकॉर्ड आज भी बॉलीवुड के इतिहास में "
+                "सबसे खास माना जाता है, और आने वाले सालों में भी इसे "
+                "तोड़ना लगभग नामुमकिन माना जाता है।",
+                "दुनिया भर के दर्शक आज भी इसी रिकॉर्ड को बॉलीवुड की सबसे "
+                "बड़ी उपलब्धियों में से एक मानते हैं, क्योंकि इसे हासिल "
+                "करना फिल्मी दुनिया के सबसे बड़े सपनों में से एक है।",
+            ]
+        else:
+            fillers = [
+                "यही वजह है कि यह रिकॉर्ड आज भी खेलों के इतिहास में सबसे "
+                "खास माना जाता है, और आने वाले सालों में भी इसे तोड़ना "
+                "लगभग नामुमकिन माना जाता है।",
+                "दुनिया भर के खिलाड़ी आज भी इसी रिकॉर्ड को अपना लक्ष्य "
+                "मानते हैं, क्योंकि इसे हासिल करना खेल के सबसे बड़े "
+                "सपनों में से एक है।",
+            ]
         i = 0
         while len(script) < 600:
             script += " " + fillers[i % len(fillers)]
@@ -210,7 +250,7 @@ def main():
         "where": record["where"],
         "source": record["source"],
         "script": script,
-        "hook": record["title"],
+        "hook": record_hook(record),
         "date": today.isoformat(),
     }
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)

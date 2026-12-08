@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Pipeline orchestrator — agents 1 -> 2 -> 3, with agent 6 fallback.
+"""Pipeline orchestrator — agents 1 -> 2 -> 3 -> 7, with agent 6 fallback.
 
   trend_agent    (what's trending today)
     -> research_agent (facts for each trend, never invented)
     -> verify_agent   (verify + per-video SEO)
+    -> script_agent   (Agent 7: one logical, non-repetitive script per
+                        selected story — AI when a key exists, else
+                        deterministic; every fact used at most once)
     -> evergreen_agent (ONLY if no news story was selected:
                         verified records video from data/records.json)
 
@@ -33,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from trend_agent import rank_items, load_bucket_weights  # noqa: E402
 from research_agent import enrich  # noqa: E402
 from verify_agent import verify_and_seo  # noqa: E402
+from script_agent import write_script  # noqa: E402
 
 
 def run_pipeline(news_path, config_path="config/topics.yaml", limit=6,
@@ -56,6 +60,31 @@ def run_pipeline(news_path, config_path="config/topics.yaml", limit=6,
     verified, selected, summary = verify_and_seo(stories, config_path, limit=3)
     print(f"[pipeline] agent 3 (verify+seo): {summary['verified']} verified, "
           f"{summary['developing']} developing, {len(selected)} selected")
+
+    # Agent 7 — script writer. One logical, non-repetitive script per
+    # selected story (AI when a free key exists, else deterministic;
+    # every fact used at most once). The script is ATTACHED to the
+    # story; a story whose script is None (no usable facts) keeps its
+    # place in `selected` — dropping verified stories here would break
+    # the verify -> gen_scripts contract, and run.py decides the
+    # evergreen fallback from whether any DRAFT exists, not from
+    # pipeline selection.
+    scripts = []
+    for story in selected:
+        try:
+            draft = write_script(story, story.get("topic", "celebrity"))
+        except Exception as e:  # noqa: BLE001 - never block the slot
+            print(f"[pipeline] agent 7 (script) failed for "
+                  f"{story.get('title', '')[:50]!r}: {e}")
+            draft = None
+        story["script"] = draft
+        if draft is None:
+            print(f"[pipeline] agent 7 (script): no script for "
+                  f"{story.get('title', '')[:50]!r} — story kept, "
+                  f"no draft attached")
+        else:
+            scripts.append(draft)
+    print(f"[pipeline] agent 7 (script): {len(scripts)} scripts written")
     # Agent 6 — evergreen fallback (documented step, NOT executed here):
     # if `selected` is empty, the slot must NOT stay empty. run.py then
     # calls scripts/agents/evergreen_agent.py, which picks one verified
@@ -78,6 +107,7 @@ def run_pipeline(news_path, config_path="config/topics.yaml", limit=6,
         "stories": stories,
         "verified": verified,
         "selected": selected,
+        "scripts": scripts,
         "summary": summary,
         "evergreen_fallback": fallback,
     }

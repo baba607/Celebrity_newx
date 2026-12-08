@@ -36,6 +36,15 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None
 
+# Substance gate (scripts/verify_news.py): a trend with no numbers,
+# concrete event or achievement is gossip, not news — it never reaches
+# research/scripting, however viral it is.
+try:
+    from verify_news import substance_score, SUBSTANCE_MIN_PASS
+except ImportError:  # pragma: no cover - verify_news is stdlib-only
+    substance_score = None
+    SUBSTANCE_MIN_PASS = 2
+
 # Evergreen bucket keyword maps (Hindi + English as they appear in
 # headlines). A bucket matches when any keyword appears in title/desc.
 BUCKETS = {
@@ -167,9 +176,30 @@ def trend_score(item, bucket, hits, age_hours, confirmations, weights):
 
 
 def rank_items(items, weights=None, now=None, limit=6):
-    """Rank fetched items as trends. Returns list of trend dicts."""
+    """Rank fetched items as trends. Returns list of trend dicts.
+
+    Zero-substance items (emotional/viral gossip with no numbers,
+    event or achievement) are dropped BEFORE ranking — trending is
+    popularity only, and popularity must never promote gossip into a
+    video. Quality over quantity: fewer trends, all substantive.
+    """
     weights = weights or load_bucket_weights()
     now = now or datetime.now(timezone.utc)
+    if substance_score is not None:
+        kept, dropped = [], 0
+        for it in items or []:
+            sub_score, sub_reasons = substance_score(it)
+            if sub_score < SUBSTANCE_MIN_PASS:
+                dropped += 1
+                print(f"[trend] skipped (no substance): "
+                      f"{it.get('title', '')[:60]!r} — "
+                      f"{'; '.join(sub_reasons)}")
+                continue
+            kept.append({**it, "substance_score": sub_score,
+                         "substance_reasons": sub_reasons})
+        if dropped:
+            print(f"[trend] {dropped} zero-substance item(s) skipped")
+        items = kept
     # Corroboration: same normalised title from several sources.
     def _norm(t):
         t = re.sub(r"[^\w\s]", " ", (t or "").lower(), flags=re.UNICODE)
