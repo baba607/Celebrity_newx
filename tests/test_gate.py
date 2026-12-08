@@ -290,7 +290,11 @@ class TestRepoHygiene(unittest.TestCase):
         per_slot = {}
         for t in bank["topics"]:
             per_slot[t["slot"]] = per_slot.get(t["slot"], 0) + 1
-            self.assertIsNone(t.get("script"))  # seeded script:null
+            # script is None when seeded, but a real run fills it in and
+            # commits topics.json back — either state is valid; it must
+            # never be a non-string.
+            self.assertTrue(t.get("script") is None
+                            or isinstance(t.get("script"), str))
         self.assertEqual(per_slot, {"06:00": 10, "11:00": 10, "15:00": 10})
 
     def test_video_specs_constants(self):
