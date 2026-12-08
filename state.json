@@ -15,6 +15,20 @@
       "failed_required": [
         "instagram"
       ]
+    },
+    {
+      "topic_id": "celebrity-1500-01",
+      "slot": "15:00",
+      "title": "celebrity | 8 साल, 6 करोड़ — Box Office Live ने ये क | Celebrity_newx",
+      "status": {
+        "youtube": "BnFXeeVwGZo",
+        "facebook": "1162858912996368",
+        "instagram": "17882129922567557",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "31e397251bb5f097",
+      "failed_required": []
     }
   ]
 }
