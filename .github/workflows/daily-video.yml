@@ -29,6 +29,13 @@ on:
 permissions:
   contents: write
 
+# One run at a time: overlapping crons would race on state.json and
+# double-post. A queued run waits for the in-flight run (never cancels
+# it — a cancelled run mid-publish leaves a half-posted state).
+concurrency:
+  group: daily-video
+  cancel-in-progress: false
+
 jobs:
   news-video:
     runs-on: ubuntu-latest
@@ -46,6 +53,8 @@ jobs:
       YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
       YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
       GOOGLE_TTS_API_KEY: ${{ secrets.GOOGLE_TTS_API_KEY }}
+      AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
+      AZURE_SPEECH_REGION: ${{ secrets.AZURE_SPEECH_REGION }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -83,7 +92,88 @@ jobs:
           echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
           echo "slot_nocolon=${SLOT//:/}" >> "$GITHUB_OUTPUT"
           echo "Run slot (IST): $SLOT"
+      - name: Same-day slot guard
+        id: guard
+        # A late/duplicate cron for a slot that already posted today must
+        # not build and post a second video for the same slot. Reads
+        # state.json as written by scripts/run.py: {"posts": [{"slot",
+        # "status": {platform: id | "FAILED: ..."}, ...}]} — note run.py
+        # records NO timestamp, so "today" is the date state.json was
+        # last committed (git log) or its file mtime as fallback; an
+        # entry carrying its own at/date/posted_at field uses that
+        # instead. Success = all required platforms (youtube, facebook,
+        # instagram) posted — a partially-failed post must NOT block its
+        # retry. Schedule runs only; manual dispatch is never blocked.
+        # Fail-open: any guard error lets the run continue (Rahasya rule).
+        if: ${{ github.event_name == 'schedule' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          from datetime import datetime, timezone, timedelta
+          ist = timezone(timedelta(hours=5, minutes=30))
+          slot = "${{ steps.slot.outputs.slot }}"
+          required = ("youtube", "facebook", "instagram")
+          today = datetime.now(ist).date().isoformat()
+
+          def entry_date(entry):
+              for key in ("at", "posted_at", "date"):
+                  val = entry.get(key)
+                  if val:
+                      try:
+                          return datetime.fromisoformat(
+                              str(val)).astimezone(ist).date().isoformat()
+                      except ValueError:
+                          return str(val)[:10]
+              return None
+
+          def state_date():
+              # Last commit touching state.json, else file mtime.
+              try:
+                  out = subprocess.check_output(
+                      ["git", "log", "-1", "--format=%ci", "--", "state.json"],
+                      text=True).strip()
+                  if out:
+                      return datetime.fromisoformat(out).astimezone(
+                          ist).date().isoformat()
+              except Exception:
+                  pass
+              try:
+                  return datetime.fromtimestamp(
+                      os.path.getmtime("state.json"),
+                      tz=ist).date().isoformat()
+              except OSError:
+                  return None
+
+          def platform_posted(status, platform):
+              val = status.get(platform)
+              if val is True:
+                  return True
+              return (isinstance(val, str) and val not in ("dry-run", "")
+                      and not val.startswith("FAILED"))
+
+          posted = False
+          try:
+              state = json.load(open("state.json"))
+              fallback = state_date()
+              for entry in state.get("posts", []):
+                  if not isinstance(entry, dict) or entry.get("slot") != slot:
+                      continue
+                  status = entry.get("status") or {}
+                  if not isinstance(status, dict):
+                      continue
+                  if not all(platform_posted(status, p) for p in required):
+                      continue
+                  day = entry_date(entry) or fallback
+                  if day == today:
+                      posted = True
+          except Exception as e:
+              print("guard check failed, run continues:", e)
+          print(f"slot={slot} today(IST)={today} already_posted={posted}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("skip=" + ("true" if posted else "false") + "\n")
+          PY
       - name: Run (vault-first -> build -> publish)
+        if: ${{ steps.guard.outputs.skip != 'true' }}
         run: |
           mkdir -p output
           if [ "${{ inputs.dry_run }}" = "true" ]; then DRY="--dry-run"; else DRY=""; fi
