@@ -187,6 +187,25 @@ class TestScriptQC(unittest.TestCase):
         if os.path.exists(out):
             os.remove(out)
 
+    def test_kokoro_voice_survives_empty_env_var(self):
+        # Regression (2026-12-08, run #5 failed the gate on this):
+        # daily-video.yml sets KOKORO_TTS_VOICE from an unset repo
+        # variable, so GitHub expands it to "" in the runner. The
+        # old os.environ.get(X, default) returned "" (key present but
+        # empty), so Kokoro was called with voice "" and the gate
+        # failed '' != 'hm_omega' — while locally (var absent) it
+        # passed. Re-run the kokoro test above in a subprocess with
+        # the var explicitly empty, the exact CI condition.
+        import subprocess
+        env = dict(os.environ, KOKORO_TTS_VOICE="")
+        r = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests",
+             "-k", "test_kokoro_lang_hi_devanagari_direct"],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+            timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stderr)
+
 
 class TestAzureTTS(unittest.TestCase):
     def test_azure_skipped_when_no_key(self):

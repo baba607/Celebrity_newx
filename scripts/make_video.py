@@ -53,13 +53,20 @@ from word_captions import (  # noqa: E402
 W, H = 1080, 1920
 FPS = 30
 TARGET_MIN, TARGET_MAX = 60, 90
-KOKORO_VOICE = os.environ.get("KOKORO_TTS_VOICE", "hm_omega")
-GOOGLE_TTS_VOICE = os.environ.get("GOOGLE_TTS_VOICE", "hi-IN-Neural2-B")
-AZURE_TTS_VOICE = os.environ.get("AZURE_TTS_VOICE", "hi-IN-SwaraNeural")
+# NOTE (2026-12-08): env vars set to an EMPTY string must fall back to
+# the default, not to "". GitHub Actions expands an unset repo
+# variable/secret to "" (e.g. daily-video.yml sets
+# KOKORO_TTS_VOICE: ${{ vars.KOKORO_TTS_VOICE }} and that variable
+# does not exist), so os.environ.get(X, default) returned "" in the
+# runner — voice "" broke the gate test AND would have broken real
+# Kokoro calls. `or` treats absent and empty identically.
+KOKORO_VOICE = os.environ.get("KOKORO_TTS_VOICE") or "hm_omega"
+GOOGLE_TTS_VOICE = os.environ.get("GOOGLE_TTS_VOICE") or "hi-IN-Neural2-B"
+AZURE_TTS_VOICE = os.environ.get("AZURE_TTS_VOICE") or "hi-IN-SwaraNeural"
 AZURE_TTS_FALLBACK_VOICE = "hi-IN-MadhurNeural"
-TTS_RATE = os.environ.get("TTS_RATE", "+1%")
-TTS_PITCH = os.environ.get("TTS_PITCH", "-2Hz")
-MUSIC_VOLUME = float(os.environ.get("MUSIC_VOLUME", "0.25"))
+TTS_RATE = os.environ.get("TTS_RATE") or "+1%"
+TTS_PITCH = os.environ.get("TTS_PITCH") or "-2Hz"
+MUSIC_VOLUME = float(os.environ.get("MUSIC_VOLUME") or "0.25")
 # Silence between sentences (seconds) — speech must not sound clipped.
 SENTENCE_GAP = 0.08
 HOOK_FONTSIZE, TITLE_FONTSIZE = 84, 64
@@ -370,7 +377,7 @@ def _tts_azure(text, out_path):
     key = os.environ.get("AZURE_SPEECH_KEY")
     if not key:
         return False
-    region = os.environ.get("AZURE_SPEECH_REGION", "centralindia")
+    region = os.environ.get("AZURE_SPEECH_REGION") or "centralindia"
     try:
         import requests
         from xml.sax.saxutils import escape as xml_escape
