@@ -92,6 +92,7 @@ jobs:
         if: always()
         run: python3 scripts/summary.py
       - name: Upload video as artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: news-video-${{ steps.slot.outputs.slot_nocolon }}-${{ github.run_number }}
