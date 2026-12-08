@@ -39,11 +39,17 @@ jobs:
       - name: Install Python deps
         run: pip install -r requirements.txt
       - name: Download video artifact from source run
-        uses: actions/download-artifact@v4
-        with:
-          run-id: ${{ inputs.run_id }}
-          name: ${{ inputs.artifact_name }}
-          path: output/
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p output
+          ART_ID=$(gh api "repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}/artifacts" --jq ".artifacts[] | select(.name == \"${{ inputs.artifact_name }}\") | .id" | head -n 1)
+          if [ -z "$ART_ID" ]; then echo "ERROR: artifact '${{ inputs.artifact_name }}' not found on run ${{ inputs.run_id }}" >&2; gh api "repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}/artifacts" --jq '.artifacts[].name'; exit 1; fi
+          echo "Artifact ID: $ART_ID"
+          gh api "repos/${{ github.repository }}/actions/artifacts/$ART_ID/zip" > /tmp/artifact.zip
+          unzip -o /tmp/artifact.zip -d output/
+          find output -type f
       - name: Publish to Instagram only
         run: |
           VIDEO=$(find output -name 'video_*.mp4' | head -n 1)
