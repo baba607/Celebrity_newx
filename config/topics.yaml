@@ -61,6 +61,43 @@ verification:
   max_age_hours: 24    # older than this = REJECTED
   sensitive_gate: true # only VERIFIED sensitive stories may be used
 
+# Evergreen buckets (docs/content-rules.md — permanent content rules).
+# Lifetime content: Bollywood releases / box office, cricket matches &
+# records, WWE returns & records. The trend agent (scripts/agents/)
+# scores every story into one bucket; the insights agent adjusts these
+# weights from real engagement (bounds 5-20, never zeroing a bucket).
+buckets:
+  bollywood_release:
+    label_hi: "बॉलीवुड रिलीज़"
+    description: "Badi films kab release ho rahi hain — release date, trailer"
+  box_office:
+    label_hi: "बॉक्स ऑफिस"
+    description: "Recent badi movie ka collection, hit vs flop"
+  cricket_match:
+    label_hi: "क्रिकेट मैच"
+    description: "Aaj ka match, kal ka match, kal ke match ke runs/wickets"
+  cricket_records:
+    label_hi: "क्रिकेट रिकॉर्ड"
+    description: "Bade cricket records — kaunse toote, kaunse naye bane"
+  wwe_return:
+    label_hi: "WWE वापसी"
+    description: "Aaj WWE mein kiska return hua"
+  wwe_records:
+    label_hi: "WWE रिकॉर्ड"
+    description: "Kaun kitni baar champion bana, kitne match jeete/haare, anokhe records"
+  celebrity:
+    label_hi: "सेलिब्रिटी"
+    description: "General celebrity news (fallback bucket)"
+
+bucket_weights:
+  bollywood_release: 15
+  box_office: 15
+  cricket_match: 15
+  cricket_records: 14
+  wwe_return: 10
+  wwe_records: 10
+  celebrity: 12
+
 # WWE: only occasionally — at most 1 item, only in the 11:00 IST run,
 # and only if published in the last 24 hours. (No Indian wrestlers in WWE,
 # so it is not a daily topic.)
