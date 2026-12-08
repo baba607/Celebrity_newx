@@ -122,7 +122,12 @@ class TestScriptQC(unittest.TestCase):
         self.assertIn("जवान", out["script"])
         self.assertIn("500 करोड़", out["script"])
         self.assertIn("8 दिसंबर 2026", out["script"])
-        self.assertIn("ABP News", out["script"])
+        # Problem 2 (2026-12-08): the source is NEVER in the script —
+        # no "यह खबर X पर छपी है" line, no outlet name spoken or
+        # captioned. It stays only in the description metadata.
+        self.assertNotIn("ABP News", out["script"])
+        self.assertNotIn("छपी है", out["script"])
+        self.assertIn("ABP News", out["desc_extra"])
         for phrase in FILLER_PHRASES:
             self.assertNotIn(phrase, out["script"])
 

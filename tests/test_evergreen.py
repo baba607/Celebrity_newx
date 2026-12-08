@@ -88,7 +88,7 @@ class TestEvergreenAgent(unittest.TestCase):
 
     def test_bank_records_all_have_who_what_when_source(self):
         records = load_bank(BANK)
-        self.assertGreaterEqual(len(records), 30)
+        self.assertGreaterEqual(len(records), 60)
         for rec in records:
             for field in ("id", "category", "title", "who", "what",
                           "when", "where", "source", "explanation"):
@@ -96,7 +96,60 @@ class TestEvergreenAgent(unittest.TestCase):
                                 f"{rec.get('id')} missing {field}")
             self.assertIn(rec["category"],
                           ("world", "indian", "asian", "olympic",
-                           "football", "hockey", "cricket"))
+                           "football", "hockey", "cricket", "bollywood"))
+
+    def test_bank_has_bollywood_records_and_director_lists(self):
+        records = load_bank(BANK)
+        bollywood = [r for r in records if r["category"] == "bollywood"]
+        self.assertGreaterEqual(len(bollywood), 30)
+        lists = [r for r in bollywood if r.get("format") == "list"]
+        self.assertGreaterEqual(len(lists), 8)
+        # Every director list names real films with years + collections.
+        for rec in lists:
+            self.assertIn("₹", rec["what"],
+                          f"{rec['id']} list has no collections")
+
+    def test_bollywood_record_pickable_via_bollywood_records_bucket(self):
+        records = load_bank(BANK)
+        picked = pick_record(records, {"posts": []}, {}, TODAY,
+                             bucket="bollywood_records")
+        self.assertEqual(picked["category"], "bollywood")
+
+    def test_box_office_bucket_prefers_bollywood_records(self):
+        records = load_bank(BANK)
+        picked = pick_record(records, {"posts": []}, {}, TODAY,
+                             bucket="box_office")
+        self.assertEqual(picked["category"], "bollywood")
+
+    def test_bollywood_script_contains_its_numbers(self):
+        by_id = {r["id"]: r for r in load_bank(BANK)}
+        checks = {
+            "mithun-350-films": "350",
+            "dangal-2070cr": "2,070",
+            "rajesh-khanna-15-hits": "15",
+            "mithun-33-flops": "33",
+            "salman-18-100cr": "18",
+            "ddlj-1009-weeks": "1,009",
+        }
+        for rid, number in checks.items():
+            script = build_script(by_id[rid])
+            self.assertIn(number, script,
+                          f"{rid} script missing its number {number}")
+
+    def test_director_list_script_reads_the_list_not_the_template(self):
+        by_id = {r["id"]: r for r in load_bank(BANK)}
+        script = build_script(by_id["hirani-top5"])
+        self.assertIn("पीके", script)
+        self.assertIn("769", script)
+        self.assertIn("2014", script)
+        # The "{who} ने {what} किया है" template reads wrong for a list.
+        self.assertNotIn("ने 5 सबसे बड़ी फिल्में", script)
+        for rid in ("bhansali-top10", "rohit-shetty-top10",
+                    "rajamouli-top5"):
+            s = build_script(by_id[rid])
+            self.assertIn("₹", s, f"{rid} script lost collections")
+            self.assertGreaterEqual(len(s), 600)
+            self.assertLessEqual(len(s), 1250)
 
     def test_bank_has_no_duplicate_ids(self):
         records = load_bank(BANK)
@@ -110,6 +163,18 @@ class TestEvergreenAgent(unittest.TestCase):
                                     f"{rec['id']} script too short")
             self.assertLessEqual(len(script), 1250,
                                  f"{rec['id']} script too long")
+
+    def test_evergreen_script_never_names_its_source(self):
+        # Quality Rule 3: the source is never spoken or captioned — it
+        # lives only in description metadata. Regression test: the
+        # builder used to add "यह जानकारी {source} के अनुसार है।"
+        # to every evergreen script.
+        for rec in load_bank(BANK):
+            script = build_script(rec)
+            self.assertNotIn("के अनुसार", script,
+                             f"{rec['id']} script names its source")
+            self.assertNotIn(rec["source"], script,
+                             f"{rec['id']} script contains source name")
 
 
 if __name__ == "__main__":

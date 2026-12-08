@@ -73,6 +73,9 @@ buckets:
   box_office:
     label_hi: "बॉक्स ऑफिस"
     description: "Recent badi movie ka collection, hit vs flop"
+  bollywood_records:
+    label_hi: "बॉलीवुड रिकॉर्ड"
+    description: "Bollywood records — sabse zyada films/hits/flops, lagatar hits/flops, director ki top blockbuster lists (evergreen bank: data/records.json, category bollywood)"
   cricket_match:
     label_hi: "क्रिकेट मैच"
     description: "Aaj ka match, kal ka match, kal ke match ke runs/wickets"
@@ -92,6 +95,7 @@ buckets:
 bucket_weights:
   bollywood_release: 15
   box_office: 15
+  bollywood_records: 14
   cricket_match: 15
   cricket_records: 14
   wwe_return: 10

@@ -110,21 +110,54 @@ nahi karta, kabhi ek run mein ±2 se zyada nahi badalta.
 pass nahi karti, to slot khaali nahi chhodega aur filler/padding bhi
 nahi banega — **evergreen records video** banega.
 
-- **Bank:** `data/records.json` — kam se kam 30 verified records.
-  Har record mein id, category (world / indian / asian / olympic /
-  football / hockey / cricket), Hindi title, who, what (exact numbers),
-  when, where, source aur 2–3 line Hindi explanation hai. Sirf wahi
-  record bank mein hai jo ek real source (ICC, Olympics.com, FIFA,
-  Guinness, ESPNcricinfo...) se verify hua ho — number, saal ya naam
-  invent nahi karte. Verify na ho sake to record bank mein daalte hi
-  nahi.
+- **Bank:** `data/records.json` — 68 verified records (bollywood 33,
+  cricket 13, olympic 5, football 5, indian 4, hockey 3, world 3,
+  asian 2). Har record mein id, category (world / indian / asian /
+  olympic / football / hockey / cricket / **bollywood**), Hindi title,
+  who, what (exact numbers), when, where, source aur 2–3 line Hindi
+  explanation hai. Sirf wahi record bank mein hai jo ek real source
+  (ICC, Olympics.com, FIFA, Guinness, ESPNcricinfo, Wikipedia,
+  Box Office India, Bollywood Hungama, Sacnilk...) se verify hua ho —
+  number, saal ya naam invent nahi karte. Verify na ho sake to record
+  bank mein daalte hi nahi.
+- **Bollywood records (category `bollywood`):** sabse zyada films
+  (मिथुन चक्रवर्ती — 350+), sabse zyada hits (सलमान खान — 18 फिल्में
+  ₹100 करोड़ क्लब में), sabse zyada flops (मिथुन — 180 फ्लॉप),
+  lagatar hits (राजेश खन्ना — 15 सोलो हिट, 1969–71) aur lagatar flops
+  (मिथुन — 33, 1998–2007), sabse hit hero-heroine jodi
+  (धर्मेंद्र–हेमा मालिनी — 28 फिल्में, 15 जुबली हिट), sabse hit
+  hero-director jodi (अमिताभ–मनमोहन देसाई — लगातार 6 सुपरहिट),
+  sabse zyada hits wala director (मनमोहन देसाई — 20 में से 13
+  ब्लॉकबस्टर), sabse zyada flops wala director (राम गोपाल वर्मा —
+  26 फ्लॉप), sabse zyada Filmfare (दिलीप कुमार / शाहरुख खान — 8–8
+  Best Actor; नूतन / काजोल — 5–5 Best Actress), pehli ₹100 करोड़
+  फिल्म (गजनी, 2008), pehli ₹200 करोड़ (3 इडियट्स, 2009), pehli
+  ₹300 करोड़ (पीके, 2015), pehli ₹500 करोड़ (धूम 3, 2013), sabse
+  zyada kamane wali film (दंगल — ₹2,070 करोड़), sabse lambi theatre
+  run (दिलवाले दुल्हनिया ले जाएंगे — मराठा मंदिर में 1,009 हफ्ते;
+  शोले — मिनर्वा में 5 साल).
+- **Director top lists (format `list`, category `bollywood`):**
+  director ki top-5/top-10 blockbuster फिल्में — film ka naam, saal
+  aur (verify ho sake to) collection ke saath. Abhi bank mein 9
+  directors hain: राजकुमार हिरानी (top 5 — पीके ₹769.89 करोड़),
+  संजय लीला भंसाली (top 10 — पद्मावत ₹545.93 करोड़), यश चोपड़ा
+  (top 5), करण जौहर (top 5 — हर फिल्म ₹100 करोड़ क्लब में),
+  रोहित शेट्टी (top 10 — 10 फिल्में ₹100 करोड़ क्लब में),
+  एस. एस. राजामौली (top 5 — बाहुबली 2 ₹1,810 करोड़),
+  मणि रत्नम (top 5), सिद्धार्थ आनंद (top 5 — पठान ₹1,055 करोड़),
+  कबीर खान (top 5 — बजरंगी भाईजान ₹921.93 करोड़). Kisi director
+  ki exact top-5/10 by collection verify na ho to wo director bank
+  mein nahi aata. List wale record ki script mein list seedha
+  padhi jaati hai — "{who} ने {what} किया है" wala template list
+  par nahi lagta.
 - **Smart agent (Agent 6):** `scripts/agents/evergreen_agent.py`
   - Kabhi ek hi record 30 din ke andar dobara nahi chunega
     (`output/evergreen_history.json` + `state.json` dono check karta
     hai).
   - Category rotate karta hai — ek hi category do slots lagatar nahi.
   - Slot ka trending bucket match kare to us category ko preference
-    deta hai (jaise cricket_records bucket → cricket record).
+    deta hai (jaise cricket_records bucket → cricket record;
+    bollywood_records / box_office bucket → bollywood record).
   - Script sirf us record ke verified facts se banta hai —
     kya/kyu/kab/kahan/kisne, numbers ke saath — 600–1250 characters.
   - Bank khaali ho ya saare records 30 din mein use ho chuke hon to
