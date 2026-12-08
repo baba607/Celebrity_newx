@@ -53,15 +53,23 @@ jobs:
           mkdir -p output
           python3 scripts/fetch_news.py --config config/topics.yaml \
             --out output/news.json --run "${{ steps.slot.outputs.slot }}"
+      - name: Verify news (balanced — never blocks all videos alone)
+        run: |
+          python3 scripts/verify_news.py --news output/news.json \
+            --out output/verified_news.json \
+            --report-json output/report.json \
+            --report-md output/report.md \
+            --config config/topics.yaml
       - name: Generate scripts (AI chain, QC + hook scoring)
         run: |
           python3 scripts/gen_scripts.py --news output/news.json \
+            --verified output/verified_news.json \
             --topics topics.json --out output/drafts.json \
             --slot "${{ steps.slot.outputs.slot }}"
       - name: Commit topics.json + drafts back
         run: |
           git config user.name "celebrity-newx-bot"
           git config user.email "bot@celebrity-newx.local"
-          git add topics.json output/drafts.json
+          git add topics.json output/drafts.json output/report.md output/verified_news.json
           git diff --cached --quiet || git commit -m "Draft scripts for ${{ steps.slot.outputs.slot }} slot"
           git push

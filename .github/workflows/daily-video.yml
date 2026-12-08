@@ -97,6 +97,9 @@ jobs:
           path: |
             output/video_*.mp4
             output/news.json
+            output/verified_news.json
+            output/report.json
+            output/report.md
             output/meta.json
             output/summary.md
           retention-days: 7
