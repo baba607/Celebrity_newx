@@ -85,24 +85,48 @@ def record(state, topic, slot, meta, results, failed):
     save_json("state.json", state)
 
 
+def publish_missing(entry, dry_run):
+    """Publish ONLY the required platforms not yet marked published in
+    the vault entry's status — never re-post to a platform that already
+    confirmed. Returns (results, failed_required) for attempted platforms
+    only. Dry-run attempts nothing and returns dry-run markers."""
+    status = entry.get("status", {}) or {}
+    missing = [p for p in REQUIRED if not status.get(p)]
+    if dry_run:
+        return ({p: "dry-run" for p in missing}, [])
+    results, failed = {}, []
+    for platform in missing:
+        try:
+            results[platform] = PUBLISHERS[platform](
+                entry["video"], entry["meta"], dry_run)
+        except Exception as e:  # noqa: BLE001
+            results[platform] = f"FAILED: {e}"
+            failed.append(platform)
+            print(f"[run] {platform} FAILED: {e}", file=sys.stderr)
+    return results, failed
+
+
 def retry_vault(state, dry_run):
     """Retry vault entries first. Returns True if a vault video was published.
 
+    Only the platforms still missing for that entry are (re)published —
+    a YouTube/Facebook post that already succeeded is never posted again.
     Dry-run never consumes a vault entry: nothing is removed or recorded
     as posted, so the same entry is retried for real later.
     """
     for entry in pending_entries():
         print(f"[run] retrying vault entry {entry['topic_id']} slot {entry['slot']}")
-        results, failed = publish_all(entry["video"], entry["meta"], dry_run)
         if dry_run:
             print(f"[run] dry-run: vault entry {entry['topic_id']} kept, "
                   "nothing recorded as posted")
             return False
+        results, failed = publish_missing(entry, dry_run)
+        updated_status = dict(entry.get("status", {}) or {})
         for platform, val in results.items():
             if isinstance(val, str) and val not in ("dry-run",) and not val.startswith("FAILED"):
                 mark_published(entry, platform)
-        if not failed and is_complete({**entry, "status": {
-                p: True for p in REQUIRED}}):
+                updated_status[platform] = True
+        if not failed and all(updated_status.get(p) for p in REQUIRED):
             remove_entry(entry)
             print(f"[run] vault entry {entry['topic_id']} complete — removed from vault")
         record(state, {"id": entry["topic_id"], "script": ""}, entry["slot"],

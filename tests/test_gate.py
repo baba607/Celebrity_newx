@@ -8,6 +8,9 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
+
+import requests
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -120,15 +123,17 @@ class TestDryRunBookkeeping(unittest.TestCase):
         open("output/vault/t1.mp4", "wb").write(b"fake")
         import run as run_mod
         self.run_mod = run_mod
-        self.orig = run_mod.publish_all
-        run_mod.publish_all = lambda v, m, d: (
-            {"youtube": "dry-run" if d else "yt1",
-             "facebook": "dry-run" if d else "fb1",
-             "instagram": "dry-run" if d else "ig1",
-             "threads": "dry-run", "telegram": "dry-run"}, [])
+        # Vault retry publishes only missing platforms via PUBLISHERS.
+        self.orig_publishers = dict(run_mod.PUBLISHERS)
+        run_mod.PUBLISHERS = {
+            "youtube": lambda v, m, d: "dry-run" if d else "yt1",
+            "facebook": lambda v, m, d: "dry-run" if d else "fb1",
+            "instagram": lambda v, m, d: "dry-run" if d else "ig1",
+            "threads": lambda v, m, d: "dry-run",
+            "telegram": lambda v, m, d: "dry-run"}
 
     def tearDown(self):
-        self.run_mod.publish_all = self.orig
+        self.run_mod.PUBLISHERS = self.orig_publishers
         os.chdir(self.old)
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -265,6 +270,169 @@ class TestVerifyNews(unittest.TestCase):
         self.assertEqual(source_tier("ABP News", trusted), "medium")
         self.assertEqual(source_tier("Instagram viral post", trusted), "low")
         self.assertEqual(source_tier("Google News", trusted), "low")
+
+
+class TestInstagramPolling(unittest.TestCase):
+    """publish_ig must wait for the container to finish (run #4 failed
+    with 400 on media_publish because it published immediately). No real
+    network calls — the Graph API is fully mocked."""
+
+    def setUp(self):
+        import publish_ig
+        self.ig = publish_ig
+        self.old_env = {k: os.environ.get(k) for k in
+                        ("IG_USER_ID", "FB_PAGE_ACCESS_TOKEN", "GITHUB_TOKEN")}
+        os.environ["IG_USER_ID"] = "17841459450392813"
+        os.environ["FB_PAGE_ACCESS_TOKEN"] = "test-token"
+        os.environ["GITHUB_TOKEN"] = "gh-test"
+        self.patches = [
+            mock.patch.object(publish_ig, "temporary_public_url",
+                              return_value=("https://example.com/v.mp4", 999)),
+            mock.patch.object(publish_ig, "delete_release",
+                              return_value=None),
+            mock.patch.object(publish_ig.time, "sleep", return_value=None),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        for k, v in self.old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    class _FakeResp:
+        def __init__(self, payload, status=200):
+            self._payload = payload
+            self.status_code = status
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.exceptions.HTTPError(
+                    f"{self.status_code} error", response=self)
+
+    def _run(self, get_responses, post_responses):
+        with mock.patch.object(self.ig.requests, "get",
+                               side_effect=get_responses) as mock_get, \
+             mock.patch.object(self.ig.requests, "post",
+                               side_effect=post_responses) as mock_post:
+            mid = self.ig.publish("output/video_1100.mp4",
+                                  {"title": "x", "caption": "c"})
+            return mid, mock_get, mock_post
+
+    def test_in_progress_then_finished_publishes(self):
+        mid, mock_get, mock_post = self._run(
+            [self._FakeResp({"status_code": "IN_PROGRESS"}),
+             self._FakeResp({"status_code": "FINISHED"})],
+            [self._FakeResp({"id": "creation123"}),
+             self._FakeResp({"id": "ig123"})])
+        self.assertEqual(mid, "ig123")
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_post.call_count, 2)
+
+    def test_error_container_raises_without_publish(self):
+        with mock.patch.object(self.ig.requests, "get",
+                               return_value=self._FakeResp(
+                                   {"status_code": "ERROR",
+                                    "status": "Media processing failed"})), \
+             mock.patch.object(self.ig.requests, "post",
+                               return_value=self._FakeResp(
+                                   {"id": "creation123"})) as mock_post:
+            with self.assertRaises(RuntimeError):
+                self.ig.publish("output/video_1100.mp4",
+                                {"title": "x", "caption": "c"})
+            # Only the container-creation POST ran; media_publish never did.
+            self.assertEqual(mock_post.call_count, 1)
+
+    def test_publish_not_called_before_finished(self):
+        order = []
+
+        def fake_get(*a, **k):
+            order.append("get")
+            return self._FakeResp(
+                {"status_code": "IN_PROGRESS" if len(order) < 3 else "FINISHED"})
+
+        def fake_post(url, *a, **k):
+            order.append("publish" if "media_publish" in url else "create")
+            return self._FakeResp({"id": "creation123" if "create" in order[-1]
+                                   else "ig123"})
+
+        with mock.patch.object(self.ig.requests, "get",
+                               side_effect=fake_get), \
+             mock.patch.object(self.ig.requests, "post",
+                               side_effect=fake_post):
+            self.assertEqual(self.ig.publish("output/video_1100.mp4",
+                                             {"title": "x", "caption": "c"}),
+                             "ig123")
+        # Two status checks happened before the publish call.
+        self.assertEqual(order.count("get"), 2)
+        self.assertLess(order.index("get"), order.index("publish"))
+
+    def test_media_publish_400_retried_once(self):
+        err = self._FakeResp({"error": {"message": "bad request"}}, status=400)
+        mid, mock_get, mock_post = self._run(
+            [self._FakeResp({"status_code": "FINISHED"}),
+             self._FakeResp({"status_code": "FINISHED"})],
+            [self._FakeResp({"id": "creation123"}),
+             err,
+             self._FakeResp({"id": "ig123"})])
+        self.assertEqual(mid, "ig123")
+        # create + failed publish + retried publish
+        self.assertEqual(mock_post.call_count, 3)
+
+
+class TestVaultRetryMissingOnly(unittest.TestCase):
+    """A vault retry must not re-post to platforms already published."""
+
+    def setUp(self):
+        import tempfile, shutil
+        self.tmp = tempfile.mkdtemp()
+        self.old = os.getcwd()
+        os.chdir(self.tmp)
+        os.makedirs("output/vault", exist_ok=True)
+        with open("output/vault/vault.json", "w", encoding="utf-8") as f:
+            json.dump({"entries": [{"topic_id": "t1", "slot": "11:00",
+                                    "video": "output/vault/t1.mp4",
+                                    "meta": {"title": "x"},
+                                    "status": {"youtube": True,
+                                               "facebook": True,
+                                               "instagram": False}}]}, f)
+        open("output/vault/t1.mp4", "wb").write(b"fake")
+        import run as run_mod
+        self.run_mod = run_mod
+        self.called = []
+        self.orig_publishers = dict(run_mod.PUBLISHERS)
+
+        def _boom(platform):
+            raise AssertionError(f"{platform} must not be re-posted")
+
+        run_mod.PUBLISHERS = {
+            "youtube": lambda v, m, d: _boom("youtube"),
+            "facebook": lambda v, m, d: _boom("facebook"),
+            "instagram": lambda v, m, d: self.called.append("instagram") or "ig1",
+            "threads": lambda v, m, d: "dry-run",
+            "telegram": lambda v, m, d: "dry-run"}
+
+    def tearDown(self):
+        self.run_mod.PUBLISHERS = self.orig_publishers
+        os.chdir(self.old)
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_only_missing_platform_is_published(self):
+        from vault import pending_entries
+        state = {"posts": []}
+        self.assertTrue(self.run_mod.retry_vault(state, dry_run=False))
+        self.assertEqual(self.called, ["instagram"])
+        self.assertEqual(pending_entries(), [])
+        self.assertEqual(len(state["posts"]), 1)
 
 
 class TestRepoHygiene(unittest.TestCase):
