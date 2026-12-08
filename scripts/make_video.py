@@ -43,8 +43,12 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hindi_numbers import convert_for_tts  # noqa: E402
-from stock_media import fetch_visuals  # noqa: E402
-from word_captions import word_timings, to_srt, build_ass  # noqa: E402
+from stock_media import fetch_visuals_with_credits  # noqa: E402
+from thumbnail import make_thumbnail  # noqa: E402
+from fetch_photos import related_queries_from_text  # noqa: E402
+from word_captions import (  # noqa: E402
+    SRT_FONT_SIZE, SRT_MARGIN_LR, SRT_MARGIN_V, build_ass, to_srt,
+    word_timings)
 
 W, H = 1080, 1920
 FPS = 30
@@ -186,6 +190,62 @@ def _audio_duration(path):
         return float(out)
     except Exception:  # noqa: BLE001
         return 0.0
+
+
+# --- video duration rule (Problem 3) --------------------------------------
+# A build once shipped an 85.3s video for 86.4s of narration — the last
+# sentence was cut. Root causes: the target length came from summed
+# per-sentence ffprobe durations, which under-measure the concatenated
+# MP3 by ~1s, and `-shortest` then truncated the output to the
+# (shorter) video stream. The rule now: the video length comes from
+# the ACTUAL narration file (ffprobe) plus a tail, and the built file
+# is measured and verified before it may ship.
+TAIL_SECONDS = 1.5  # tail after the last word: narration + 1.5s
+MIN_TAIL_SECONDS = 1.0  # verification bar: video >= audio + 1.0s
+
+
+def compute_video_duration(audio_duration, tail=TAIL_SECONDS):
+    """Output duration for a narration of `audio_duration` seconds:
+    the full narration plus a `tail` second tail. Pure function — the
+    video length is decided by the real audio length, never by an
+    estimate."""
+    return max(0.0, float(audio_duration or 0.0)) + float(tail)
+
+
+def check_durations(video_duration, audio_duration,
+                    min_tail=MIN_TAIL_SECONDS):
+    """True when the video fully contains the narration plus at least
+    `min_tail` seconds — the last sentence's audio is inside the
+    video. Pure function; verify_video_duration() is the ffprobe
+    wrapper used after a build."""
+    return float(video_duration) >= float(audio_duration) + float(min_tail)
+
+
+def verify_video_duration(video_path, audio_path,
+                          min_tail=MIN_TAIL_SECONDS):
+    """Measure the built video and the narration with ffprobe and fail
+    LOUDLY (RuntimeError -> non-zero exit) when the video is shorter
+    than narration + `min_tail`. A cut video must never ship.
+    Returns (video_duration, audio_duration) on success. When there
+    is no narration audio there is nothing to verify."""
+    if not audio_path or not os.path.exists(audio_path):
+        return 0.0, 0.0
+    video_dur = _audio_duration(video_path)
+    audio_dur = _audio_duration(audio_path)
+    if video_dur <= 0 or audio_dur <= 0:
+        print(f"[video] WARNING: could not measure durations "
+              f"(video {video_dur:.2f}s, audio {audio_dur:.2f}s) — "
+              f"duration check skipped", file=sys.stderr)
+        return video_dur, audio_dur
+    if not check_durations(video_dur, audio_dur, min_tail):
+        raise RuntimeError(
+            f"VIDEO CUT: {video_path} is {video_dur:.2f}s but the "
+            f"narration is {audio_dur:.2f}s — the last sentence would "
+            f"be cut off (need >= {audio_dur + min_tail:.2f}s). "
+            f"Refusing to ship.")
+    print(f"[video] duration check OK: video {video_dur:.2f}s >= "
+          f"narration {audio_dur:.2f}s + {min_tail:.1f}s tail")
+    return video_dur, audio_dur
 
 
 KOKORO_MODEL_URL = ("https://github.com/thewh1teagle/kokoro-onnx/releases/"
@@ -540,7 +600,7 @@ def ken_burns_segment(photo, duration, out_path):
     """Zoompan Ken Burns: z='min(zoom+0.0007,1.14)', s=1080x1920, fps=30."""
     cmd = ["ffmpeg", "-y", "-loop", "1", "-i", photo,
            "-vf", ("zoompan=z='min(zoom+0.0007,1.14)':d=%d:s=1080x1920:fps=30,"
-                    "format=yuv420p" % max(1, int(duration * FPS))),
+                    "format=yuv420p" % max(1, int(round(duration * FPS)))),
            "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p",
            "-r", "30", out_path]
     subprocess.run(cmd, check=True, capture_output=True)
@@ -647,6 +707,102 @@ def _mix_filters(music_idx, has_narration, total):
     return filt
 
 
+def _query_matches_sentence(query, sentence):
+    """Does this narration sentence mention the related entity the
+    photo was fetched for? Full-query substring first (Hindi queries
+    from the script match verbatim, e.g. 'डिस्को डांसर'), else any
+    distinctive word of the query (length >= 3)."""
+    if not query or not sentence:
+        return False
+    if query.strip() in sentence:
+        return True
+    words = re.split(r"\s+", query.strip())
+    return any(len(w) >= 3 and w in sentence for w in words)
+
+
+def assign_photos(photos, n_segments, sents=None, photo_queries=None):
+    """Which photo each narration segment shows.
+
+    Round-robin over ALL fetched photos, so a video with 4 photos
+    and 7 segments shows photos 0,1,2,3,0,1,2 — never one photo for
+    the whole video when more exist. Adjacent segments never repeat
+    the same photo (with >= 2 photos). Returns a list of photo paths
+    (or [] when there are no photos — the caller falls back to
+    generated slides).
+
+    When sents + photo_queries are given, a photo fetched for a
+    related entity (film / award / co-star) is shown ONLY on a
+    segment whose sentence mentions that entity; every other segment
+    rotates the person's own photos. A related photo no sentence
+    mentions is never shown. This matters because a related query's
+    Commons results need not depict the person at all — 2026-12-08:
+    'Disco Dancer' returned generic disco-dancer images that blind
+    round-robin put on the Dadasaheb Phalke award sentence. When
+    there are no person photos at all, fall back to plain round-robin
+    over everything (a thin-query video still needs visuals)."""
+    if not photos or n_segments <= 0:
+        return []
+    if len(photos) == 1:
+        return [photos[0]] * n_segments
+    if not sents or not photo_queries:
+        return [photos[i % len(photos)] for i in range(n_segments)]
+    queries = list(photo_queries) + [None] * max(
+        0, len(photos) - len(photo_queries))
+    person = [p for p, q in zip(photos, queries) if not q]
+    scene = [(p, q) for p, q in zip(photos, queries) if q]
+    if not person:
+        return [photos[i % len(photos)] for i in range(n_segments)]
+    assigned = []
+    person_idx = 0
+    scene_idx = {}
+    for i in range(n_segments):
+        sent = sents[i] if i < len(sents) else ""
+        matched = [p for p, q in scene
+                   if _query_matches_sentence(q, sent)]
+        pick = None
+        if matched:
+            k = scene_idx.get(matched[0], 0)
+            cand = matched[k % len(matched)]
+            scene_idx[matched[0]] = k + 1
+            if not assigned or cand != assigned[-1]:
+                pick = cand
+        if pick is None:
+            # Next person photo, skipping one that would repeat the
+            # previous segment.
+            for _ in range(len(person)):
+                cand = person[person_idx % len(person)]
+                person_idx += 1
+                if not assigned or cand != assigned[-1]:
+                    pick = cand
+                    break
+            if pick is None:
+                pick = person[person_idx % len(person)]
+                person_idx += 1
+        assigned.append(pick)
+    return assigned
+
+
+def resolve_image_query(script, hook, topic, image_query=None):
+    """What to search Commons for: the explicit --image-query first,
+    else the story's ENTITY (person/film name from the script — never
+    the bucket/category name: --topic "bollywood" used to fetch
+    generic Bollywood photos instead of the person). Falls back to
+    the topic string when no entity can be found."""
+    if image_query and image_query.strip():
+        return image_query.strip()
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        sys.path.insert(0, os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), "agents"))
+        from script_agent import extract_entity_for_hook  # noqa: E402
+        entity = extract_entity_for_hook(hook or topic, script)
+        if entity:
+            return entity
+    except Exception:  # noqa: BLE001 - topic fallback below
+        pass
+    return (topic or "").strip()
+
+
 # --- main build ------------------------------------------------------------
 def load_script(args):
     """Script text + hook + topic, from drafts/news/script file."""
@@ -668,24 +824,80 @@ def load_script(args):
     raise SystemExit("No script/news provided — pass --script, --drafts or --news")
 
 
-def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
+def make_video(script, hook, topic, slot, out_path, workdir="output/work",
+               image_query=None, related_queries=None):
     os.makedirs(workdir, exist_ok=True)
     sents = sentences(script)
+    # The hook is the script's first line when the caller did not pass
+    # one separately (--script mode): without this, the thumbnail was
+    # built with an empty hook and showed no text at all.
+    if not (hook or "").strip() and sents:
+        hook = sents[0]
     narration, durations = build_narration(script, os.path.join(workdir, "tts"))
-    total = sum(d for d in durations if d > 0)
-    if total < TARGET_MIN:
-        # Estimate from words when TTS is unavailable (~0.45s/word).
-        total = max(total, len(script.split()) * 0.45)
-    if total > TARGET_MAX:
-        print(f"[video] narration {total:.0f}s exceeds {TARGET_MAX}s — trimming visuals to fit")
-        total = TARGET_MAX
+    narration_dur = _audio_duration(narration) if narration else 0.0
+    if narration_dur > 0:
+        # Duration from the ACTUAL narration file (ffprobe), never from
+        # summed per-sentence estimates: the old sum under-measured the
+        # concatenated MP3 by ~1s (86.4s audio, 85.3s video) and the
+        # last sentence was cut. No cap: trimming to fit a target
+        # would cut the narration.
+        total = compute_video_duration(narration_dur)
+        if total > TARGET_MAX:
+            print(f"[video] WARNING: narration {narration_dur:.1f}s + "
+                  f"{TAIL_SECONDS:.1f}s tail = {total:.1f}s exceeds the "
+                  f"{TARGET_MAX}s target — keeping the full narration, "
+                  f"never cutting it")
+    else:
+        total = sum(d for d in durations if d > 0)
+        if total < TARGET_MIN:
+            # Estimate from words when TTS is unavailable (~0.45s/word).
+            total = max(total, len(script.split()) * 0.45)
+        if total > TARGET_MAX:
+            print(f"[video] narration estimate {total:.0f}s exceeds "
+                  f"{TARGET_MAX}s — trimming visuals to fit")
+            total = TARGET_MAX
     print(f"[video] target duration {total:.1f}s, {len(sents)} sentences")
 
-    # Visuals (Wikimedia -> Agnes -> Pollinations -> Pixabay/Pexels).
-    topic_dict = {"title": hook or topic, "image_query": topic,
+    # Visuals: Wikimedia real photos of the PERSON (never the bucket
+    # name — --topic "bollywood" used to fetch generic photos) ->
+    # related entities (film / co-star / director / award) -> Commons
+    # category -> AI scene. Target: >= 4 distinct photos per video.
+    query = resolve_image_query(script, hook, topic, image_query)
+    extra = list(related_queries or [])
+    for q in related_queries_from_text(script):
+        if q not in extra:
+            extra.append(q)
+    topic_dict = {"title": hook or topic, "image_query": query,
                   "stock_query": topic}
-    photos, clips = fetch_visuals(topic_dict, os.path.join(workdir, "media"))
+    photos, clips, photo_credits, photo_queries = \
+        fetch_visuals_with_credits(
+            topic_dict, os.path.join(workdir, "media"), limit=6,
+            extra_queries=extra)
+    # Photo credits go in the video DESCRIPTION only — never on screen.
+    # Persisted as a sidecar so gen_meta / run.py can append them to
+    # the description when it is assembled.
+    if photo_credits:
+        with open(os.path.join(workdir, "photo_credits.txt"), "w",
+                  encoding="utf-8") as f:
+            f.write(photo_credits)
+        print(f"[video] photo credits: {photo_credits}")
     print(f"[video] visuals: {len(photos)} photos, {len(clips)} clips")
+
+    # Thumbnail for EVERY video (1080x1920, hook + brand on the best
+    # photo) — also the video's FIRST FRAME, so the video opens on
+    # the thumbnail, not on a plain slide. Built before the segments.
+    thumb_path = out_path.replace(".mp4", "_thumbnail.jpg")
+    thumb = ""
+    if photos:
+        thumb = make_thumbnail(photos[0], hook or "", thumb_path)
+    if not thumb:
+        # No photo: thumbnail from a title slide, so every video
+        # still gets a cover — never a missing thumbnail.
+        slide_path = os.path.join(workdir, "thumb_slide.png")
+        slide_image(hook or topic, f"{topic} • Celebrity_newx",
+                    slide_path, hook=True)
+        thumb = make_thumbnail(slide_path, hook or "", thumb_path)
+    print(f"[video] thumbnail: {thumb or 'FAILED — no thumbnail'}")
 
     # One segment per sentence; durations from TTS or evenly split.
     seg_durs = []
@@ -700,13 +912,24 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
     segments = []
     probe = Image.new("RGB", (W, H))
     draw = ImageDraw.Draw(probe)
+    # Round-robin over ALL fetched photos — never one photo for the
+    # whole video when more exist. Related-entity photos only on
+    # sentences that mention them (see assign_photos).
+    seg_photos = assign_photos(photos, len(sents), sents, photo_queries)
+    distinct_used = len(set(seg_photos))
+    print(f"[video] photos used: {distinct_used} distinct in "
+          f"{len(sents)} segments (query={query!r})")
     for i, (sent, dur) in enumerate(zip(sents, seg_durs)):
         dur = max(2.0, dur)
         seg = os.path.join(workdir, f"seg_{i:02d}.mp4")
         img_path = os.path.join(workdir, f"frame_{i:02d}.png")
         if photos:
-            photo = photos[i % len(photos)]
-            if i == 0:
+            photo = seg_photos[i]
+            if i == 0 and thumb:
+                # First frame IS the thumbnail (hook + brand on the
+                # best photo) — the video opens on its cover.
+                still_segment(thumb, dur, seg)
+            elif i == 0:
                 overlay_hook_title(photo, hook or sent, topic, img_path)
                 still_segment(img_path, dur, seg)
             else:
@@ -743,6 +966,11 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
         print(f"[video] ASS captions failed ({e}) — SRT fallback")
 
     # Final mux: video + narration + music (0.25, fade-in 2s) + captions.
+    # NO `-shortest`: it truncated the output to the (slightly shorter)
+    # video stream and cut the last sentence. `-t total` caps the
+    # length, and tpad clones the last frame so the video track itself
+    # reaches `total` even when the concatenated segments fall a few
+    # frames short.
     cmd = ["ffmpeg", "-y", "-i", silent]
     filters, maps = [], ["-map", "0:v"]
     if narration:
@@ -762,8 +990,9 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
         maps += ["-map", "1:a"]
     if filters:
         cmd += ["-filter_complex", ";".join(filters)]
-    cmd += maps + ["-t", str(total), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                   "-r", "30", "-c:a", "aac", "-shortest", out_path]
+    cmd += maps + ["-vf", f"tpad=stop_mode=clone:stop_duration={total:.3f}",
+                   "-t", str(total), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                   "-r", "30", "-c:a", "aac", out_path]
     # Try with captions; if the subtitles filter fails, rebuild without it.
     captioned = out_path.replace(".mp4", "_cap.mp4")
     if use_ass:
@@ -772,8 +1001,12 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
                    f"subtitles={ass_path}",
                    "-c:a", "copy", captioned]
     else:
+        # SRT is rendered by libass at its default 384x288 playres, so
+        # the force_style numbers are playres units (see SRT_* in
+        # word_captions.py): FontSize 8 -> ~53px, margins 21 -> ~59px
+        # on the 1080x1920 canvas — the same safe area as the ASS path.
         cap_cmd = ["ffmpeg", "-y", "-i", out_path, "-vf",
-                   f"subtitles={srt_path}:force_style='FontName=Noto Sans Devanagari,FontSize=28,PrimaryColour=&HFFFFFF&,OutlineColour=&H000000&,BorderStyle=1,Outline=2'",
+                   f"subtitles={srt_path}:force_style='FontName=Noto Sans Devanagari,FontSize={SRT_FONT_SIZE},PrimaryColour=&HFFFFFF&,OutlineColour=&H000000&,BorderStyle=1,Outline=2,MarginL={SRT_MARGIN_LR},MarginR={SRT_MARGIN_LR},MarginV={SRT_MARGIN_V}'",
                    "-c:a", "copy", captioned]
     subprocess.run(cmd, check=True, capture_output=True)
     try:
@@ -782,6 +1015,11 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
         print("[video] captions burnt in")
     except subprocess.CalledProcessError:
         print("[video] captions filter failed — keeping video without burnt captions")
+    # Duration verification (Problem 3): the built video must contain
+    # the whole narration + tail. Fails loudly (non-zero exit) instead
+    # of shipping a cut video.
+    if narration:
+        verify_video_duration(out_path, narration)
     print(f"Wrote {out_path} ({total:.0f}s, 1080x1920, 30fps)")
     return out_path
 
@@ -792,13 +1030,22 @@ def main():
     ap.add_argument("--drafts", default="")
     ap.add_argument("--script", default="")
     ap.add_argument("--topic", default="")
+    ap.add_argument("--image-query", default="",
+                    help="Person/film name to search Commons for "
+                         "(default: entity extracted from the script; "
+                         "never the bucket/category name)")
+    ap.add_argument("--related-query", default=[], action="append",
+                    help="Related entity (film/co-star/director/award) "
+                         "to top up photos with; repeatable")
     ap.add_argument("--slot", default="06:00")
     ap.add_argument("--out", default="output/video.mp4")
     ap.add_argument("--workdir", default="output/work")
     args = ap.parse_args()
     script, hook, topic = load_script(args)
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    make_video(script, hook, topic, args.slot, args.out, args.workdir)
+    make_video(script, hook, topic, args.slot, args.out, args.workdir,
+               image_query=args.image_query or None,
+               related_queries=args.related_query or None)
 
 
 if __name__ == "__main__":

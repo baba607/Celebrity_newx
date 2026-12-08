@@ -54,6 +54,7 @@ Return ONLY one JSON object: {{"hook": "...", "desc_extra": "...", "script": "..
 Rules:
 - script: Devanagari Hindi, 820-1000 characters. First line IS the hook (a 3-second stopper line, may open with "...").
 - The viewer must get the FULL news in the video itself — never tell them to go read it elsewhere. Answer in order: KYA hua (what happened), KYU hua (WHY — the reason, never skip it), KAB/KAHAN hua (when/where), KISNE kya kaha/kiya (who said/did what, with quotes where the article has them). Source attribution goes in the description, not as a "go read it there" line.
+- NEVER name the news outlet (Dainik Bhaskar, Patrika, AajTak or any other) anywhere in the script — no "यह खबर X पर छपी है" line and no outlet name at all. The source belongs only in the description, never in the narration.
 - End with a smart CTA: a comment question linked to this story (different wording every time) + a follow appeal.
 - Use ONLY the facts in the news item and article body below. No invented dates, names or numbers. Unconfirmed claims must be marked "कहा जाता है...".
 - One revelation roughly every 10 seconds. No flat encyclopedia tone.
@@ -211,9 +212,14 @@ def _qc_local_checks(script, hook, news_item):
     if not verdict["pass"]:
         issues.append(f"hook verdict {verdict['verdict']} < 55")
     date = hindi_date(news_item.get("published_at", ""))
-    source = (news_item.get("source", "") or "").strip()
-    if date and date not in script and source not in script:
-        issues.append("news date/source missing from script")
+    if date:
+        # The full date used to ride in the "यह खबर X पर छपी है"
+        # source line, which is gone (Problem 2: the video never names
+        # its source). A day+month fact from the article ("8 दिसंबर")
+        # counts as the date being present.
+        day_month = " ".join(date.split()[:2])
+        if date not in script and day_month not in script:
+            issues.append("news date missing from script")
     for num in re.findall(r"\d[\d,]*",
                           clean_title(news_item.get("title", ""))):
         if num not in script:
@@ -301,6 +307,20 @@ def _generate_with_qc(draft, news_item, prompt, generator):
             continue
         if not (out and out.get("script")):
             continue
+        # Same hygiene as generate_script: strip doubled quotes and
+        # any outlet name / attribution line before QC.
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.join(_os.path.dirname(
+            _os.path.abspath(__file__)), "agents"))
+        from script_agent import (  # noqa: E402
+            clean_quote_artifacts, strip_source_mentions)
+        _src = news_item.get("source", "") or ""
+        out["script"] = clean_quote_artifacts(
+            strip_source_mentions(out["script"], [_src]))
+        if out.get("hook"):
+            out["hook"] = clean_quote_artifacts(
+                strip_source_mentions(out["hook"], [_src]))
         ok, why = qc_script(out["script"])
         if not ok:
             print(f"[gen] regen {name} script rejected by QC: {why}",
@@ -456,94 +476,20 @@ def deterministic_script(news_item, topic):
     "कहा जाता है..." and an explicit not-yet-confirmed line, never
     presented as confirmed fact.
     """
-    body, _from_body = _body_text(news_item)
-    if not has_body_facts(body):
-        print(f"[gen] skipping story with no body facts: "
-              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
-        return None
-    title = clean_title(news_item.get("title", ""))
-    source = news_item.get("source", "खबर")
-    date = hindi_date(news_item.get("published_at", ""))
-    developing = news_item.get("verification_status") == "DEVELOPING" or \
-        news_item.get("status") == "DEVELOPING"
-    clauses = _split_clauses(title)
-    # Hook = first substantial clause (a bare label like "Box Office"
-    # is not a hook); shortened to a stopper line.
-    hook = next((c for c in clauses if len(c) >= 15), clauses[0]
-                if clauses else title)
-    if len(hook) > 55:
-        hook = hook[:55].rsplit(" ", 1)[0].strip()
-    hook = hook + "..." if not hook.endswith(("...", "?", "।")) else hook
-
-    # --- classify body sentences (deduped, title-redundant dropped) ---
-    # Each sentence belongs to exactly ONE bucket (priority: reason >
-    # quote > when > what) — a sentence that is both a reason and a
-    # quote (e.g. "...क्योंकि एक दर्शक ने बताया कि...") must appear
-    # ONCE, never twice.
-    seen, usable = set(), []
-    for sent in split_sentences(body):
-        if sent in seen:
-            continue
-        seen.add(sent)
-        if _sentence_redundant(sent, title):
-            continue
-        usable.append(sent)
-    reasons = [s for s in usable if s in find_reason_sentences(body)]
-    reason_set = set(reasons)
-    quotes = [s for s in usable if s in find_quote_sentences(body)
-              and s not in reason_set]
-    quote_set = set(quotes)
-    date_re = re.compile(r"\d{1,2}\s*(?:जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|"
-                         r"जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर)|"
-                         r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}")
-    when = [s for s in usable if date_re.search(s)
-            and s not in reason_set and s not in quote_set]
-    when_set = set(when)
-    what = [s for s in usable if s not in reason_set
-            and s not in quote_set and s not in when_set]
-    # Title clauses are item facts too — use them as extra KYA material
-    # when the body is thin (a thin-but-factual story must still reach
-    # 600 chars without invented filler). Skip clauses that restate a
-    # body sentence.
-    for clause in clauses:
-        if any(_sentence_redundant(clause, s) for s in usable):
-            continue
-        if clause not in what:
-            what.append(clause)
-
-    # --- compose in order: KYA -> KYU -> KAB/KAHAN -> KISNE -----------
-    # (priority, sentence): 0 dropped first, 1 kept if possible.
-    parts = []
-    for s in what[:3]:
-        parts.append((0, s + "।"))
-    for s in reasons[:3]:
-        parts.append((1, s + "।"))
-    for s in when[:2]:
-        parts.append((1, s + "।"))
-    for s in quotes[:2]:
-        parts.append((0, s + "।"))
-    if date:
-        parts.append((2, f"यह खबर {source} पर {date} को छपी है।"))
-    else:
-        parts.append((2, f"यह खबर {source} की है।"))
-    if developing:
-        parts.append((2, "कहा जाता है कि इस खबर की पूरी पुष्टि अभी "
-                         "बाकी है, इसलिए इसे चर्चा में चल रही खबर के "
-                         "तौर पर सुनिए।"))
-    # CTA: question linked to this story's own subject (the hook clause).
-    subject = hook.rstrip(".…।")
-    cta = (f"आपको क्या लगता है, {subject} को लेकर आगे क्या होगा? "
-           "कमेंट में अपनी राय ज़रूर बताइए, और ऐसी ही ताज़ा खबरों के "
-           "लिए Celebrity_newx को फॉलो करें।")
-    sentences = _trim_to_length(parts, hook, cta)
-    script = hook + "\n" + " ".join(sentences) + "\n" + cta
-    if len(script.strip()) < 600:
-        print(f"[gen] skipping incomplete story "
-              f"(script only {len(script.strip())} chars): "
-              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
-        return None
-    return {"hook": hook, "desc_extra": f"{title} — {source}",
-            "script": script[:1250], "stock_query": topic}
+    # The writing itself is Agent 7 (scripts/agents/script_agent.py):
+    # every fact used at most once, near-duplicate sentences dropped
+    # before writing, structure hook -> KYA -> KYU (once) -> one new
+    # detail/quote -> KAB/KAHAN -> rotating outro (never the headline
+    # restated as a question). Same signature and same <600 chars ->
+    # None skip rule as before; this function just delegates.
+    # Lazy import: script_agent imports gen_scripts helpers at module
+    # level, so a top-level import here would be a cycle.
+    import os as _os
+    import sys as _sys
+    _sys.path.insert(0, _os.path.join(_os.path.dirname(
+        _os.path.abspath(__file__)), "agents"))
+    from script_agent import write_script_deterministic  # noqa: E402
+    return write_script_deterministic(news_item, topic)
 
 
 def generate_script(news_item, topic):
@@ -566,6 +512,23 @@ def generate_script(news_item, topic):
                 print(f"[gen] {name} failed: {e}", file=sys.stderr)
                 out = None
             if out and out.get("script"):
+                # Hygiene (Problems 1+2): strip doubled quotes and any
+                # outlet name / attribution line before QC — the video
+                # never names its source. Lazy import: script_agent
+                # imports gen_scripts at module level, so a top-level
+                # import here would be a cycle.
+                import os as _os
+                import sys as _sys
+                _sys.path.insert(0, _os.path.join(_os.path.dirname(
+                    _os.path.abspath(__file__)), "agents"))
+                from script_agent import (  # noqa: E402
+                    clean_quote_artifacts, strip_source_mentions)
+                _src = news_item.get("source", "") or ""
+                out["script"] = clean_quote_artifacts(
+                    strip_source_mentions(out["script"], [_src]))
+                if out.get("hook"):
+                    out["hook"] = clean_quote_artifacts(
+                        strip_source_mentions(out["hook"], [_src]))
                 ok, why = qc_script(out["script"])
                 if ok:
                     out["source"] = name.lower()

@@ -76,6 +76,107 @@ EVIDENCE_HINTS = (
     "official", "statement", "announcement", "interview", "confirmed",
     "आधिकारिक", "बयान", "घोषणा", "इंटरव्यू", "पुष्टि", "कन्फर्म",
 )
+
+# --- substance: is this actually NEWS? ---------------------------------
+# "श्रद्धा रो पड़ी" is gossip, not news — a story must have at least one
+# of: numbers (collections, runs, wickets, records, dates), a concrete
+# event (release, match result, award, announcement) or a verifiable
+# achievement. Pure emotional/viral stories (someone cried, someone
+# looked sad, a photo went viral with no event behind it) score 0 and
+# are SKIPPED, even if trending. Quality over quantity: fewer videos,
+# all complete and substantive.
+SUBSTANCE_POINTS_PER_CATEGORY = 2
+SUBSTANCE_MIN_PASS = 2  # any one category present passes
+
+# A number only counts as substance when it is a quantity: next to a
+# unit (crore/runs/wickets/...) or a 3+ digit figure that is not a year.
+_DEVA_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_NUMBER_RE = re.compile(r"[\d\u0966-\u096F]+(?:[.,][\d\u0966-\u096F]+)?")
+_NUMBER_UNITS = (
+    "करोड़", "crore", "लाख", "lakh", "अरब", "billion", "million",
+    "रन", "runs", "विकेट", "wicket", "शतक", "century", "अर्धशतक",
+    "%", "₹", "$", "स्कोर", "score", "पॉइंट", "points",
+    "सेकंड", "second", "मैचों",
+)
+_EVENT_KEYWORDS = (
+    "रिलीज़", "रिलीज", "release", "ट्रेलर", "trailer", "टीज़र", "teaser",
+    "जीत", "won", "हारा", "हराया", "lost", "पुरस्कार", "award",
+    "घोषणा", "announced", "announcement", "डेब्यू", "debut",
+    "वापसी", "comeback", "return", "चैंपियन", "champion",
+    "शादी", "wedding", "मैच", "match", "टॉस", "toss",
+    "कलेक्शन", "collection", "कमाई", "बॉक्स ऑफिस", "box office",
+    "लॉन्च", "launch", "नॉमिनेट", "nominat",
+)
+_ACHIEVEMENT_KEYWORDS = (
+    "रिकॉर्ड", "record", "तोड़ा", "तोड़", "broke", "broken",
+    "सबसे तेज", "fastest", "सबसे ज्यादा", "most",
+    "पहला खिलाड़ी", "मील का पत्थर", "milestone",
+    "चैंपियनशिप", "championship", "ट्रॉफी", "trophy",
+    "इतिहास रचा", "इतिहास", "history",
+)
+# Emotion/viral-only markers: used only for the rejection reason when a
+# story scores 0 — they never count as substance themselves.
+_EMOTION_MARKERS = (
+    "रो पड़ी", "रो पड़े", "रोया", "रोई", "रोने लगी", "आंसू",
+    "cried", "tears", "भावुक", "emotional", "वायरल", "viral",
+    "तस्वीर", "फोटो", "photo", "लुक", "look", "दिखीं", "दिखे",
+    "नज़र आई", "नज़र आए", "शॉक", "shocked", "हैरान",
+)
+
+
+def _has_quantity_number(text):
+    """A real quantity: number + unit, or a 3+ digit non-year figure."""
+    for m in _NUMBER_RE.finditer(text):
+        window = text[max(0, m.start() - 20): m.end() + 20].lower()
+        if any(u in window for u in _NUMBER_UNITS):
+            return True
+        digits = m.group(0).translate(_DEVA_DIGITS).replace(".", "").replace(",", "")
+        if len(digits) >= 3:
+            try:
+                val = int(digits)
+            except ValueError:
+                continue
+            if not 1900 <= val <= 2100:  # a bare year is not a quantity
+                return True
+    return False
+
+
+def substance_score(item):
+    """Substance of a story, 0-6, with reasons.
+
+    Returns (score, reasons). 2 points per category present:
+    numbers, concrete event, verifiable achievement. Score 0 means
+    pure emotional/viral gossip with no news substance — REJECT.
+    """
+    text = " ".join([
+        item.get("title", "") or "",
+        item.get("description", "") or "",
+        item.get("article_text", "") or "",
+    ]).lower()
+    reasons = []
+    score = 0
+    if _has_quantity_number(text):
+        score += SUBSTANCE_POINTS_PER_CATEGORY
+        reasons.append("numbers: collections/runs/records figure present")
+    if any(kw in text for kw in _EVENT_KEYWORDS):
+        score += SUBSTANCE_POINTS_PER_CATEGORY
+        reasons.append("concrete event: release/match/award/announcement")
+    if any(kw in text for kw in _ACHIEVEMENT_KEYWORDS):
+        score += SUBSTANCE_POINTS_PER_CATEGORY
+        reasons.append("verifiable achievement: record/milestone/championship")
+    if score == 0:
+        if any(m in text for m in _EMOTION_MARKERS):
+            reasons.append("emotional/viral only — no numbers, event or "
+                           "achievement behind it")
+        else:
+            reasons.append("no numbers, no concrete event, no achievement")
+    return score, reasons
+
+
+def has_substance(item):
+    """True when a story has at least one substance category."""
+    score, _ = substance_score(item)
+    return score >= SUBSTANCE_MIN_PASS
 SOURCE_SUFFIX_SEPS = (" - ", " | ", " – ", " — ", " : ")
 
 MAX_AGE_HOURS = 24
@@ -270,6 +371,12 @@ def verify_items(items, cfg=None, now=None):
         has_trusted = any(
             source_tier(i.get("source", ""), trusted) == "trusted"
             for i in group)
+        # Substance: gossip with no numbers/event/achievement is not
+        # news, however viral. Checked AFTER the sensitive gate, so the
+        # sensitive hard gate keeps its own status/reason.
+        sub_score, sub_reasons = substance_score(
+            {**rep, "description": " ".join(
+                (i.get("description", "") or "") for i in group)})
 
         # --- status (sensitive gate first) ------------------------------
         if age is not None and age > MAX_AGE_HOURS:
@@ -287,6 +394,12 @@ def verify_items(items, cfg=None, now=None):
             else:
                 status, reason = ("REJECTED",
                                   "sensitive topic without strong evidence")
+        elif sub_score < SUBSTANCE_MIN_PASS:
+            # No substance even if trending: emotional/viral gossip is
+            # never a video. Quality over quantity — fewer videos, all
+            # complete and substantive.
+            status, reason = ("REJECTED",
+                              "no substance: " + "; ".join(sub_reasons))
         elif (score >= 70 and confirmation_count >= 2) or \
                 (tier == "trusted" and evidence and score >= 50):
             status, reason = "VERIFIED", "corroborated / trusted + evidence"
@@ -308,6 +421,8 @@ def verify_items(items, cfg=None, now=None):
             "confirmation_count": confirmation_count,
             "score": score,
             "score_breakdown": breakdown,
+            "substance_score": sub_score,
+            "substance_reasons": sub_reasons,
             "status": status,
             "status_reason": reason,
             "sensitive": sensitive,

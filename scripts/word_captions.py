@@ -5,10 +5,176 @@ faster-whisper supplies ONLY the timing — the words shown on screen are
 ALWAYS the script's own words. If whisper is unavailable / fails, fall
 back to sentence captions from the TTS timings (or evenly-spaced words).
 Captions must never block the build.
+
+Caption safe area (Problem 1, 2026-12-08): the 0:37 frame of
+output/shraddha_full2.mp4 showed a caption running off both edges.
+Root cause: build_ass used PlayRes 384x288 with FontSize 28, so
+libass scaled the font by 1920/288 = 6.67x (~187px on screen) with
+~28px side margins, and a 5-word phrase never wrapped. The fix:
+ASS PlayRes now equals the video (1080x1920, so sizes are real
+pixels), every caption line is wrapped by fit_caption_lines() to fit
+1080 - 2*60 = 960px measured with the real font, and the font
+auto-shrinks when a line is still too long. The SRT fallback gets
+the same treatment (its force_style numbers are playres units —
+see SRT_* below). libass WrapStyle 2 + the 60px margins is the last
+backstop, never the first.
 """
 import json
 import os
 import re
+
+try:
+    from PIL import ImageFont
+    _PIL_OK = True
+except ImportError:  # captions must never block the build
+    ImageFont = None
+    _PIL_OK = False
+
+
+# --- caption safe area ----------------------------------------------------
+VIDEO_W = 1080
+CAPTION_SAFE_MARGIN = 60  # px from each edge on the 1080-wide canvas
+CAPTION_MAX_WIDTH = VIDEO_W - 2 * CAPTION_SAFE_MARGIN  # 960
+CAPTION_FONT_SIZE = 52  # px on the 1080x1920 canvas (ASS PlayRes == video)
+CAPTION_MIN_FONT_SIZE = 30
+
+# SRT fallback: libass renders SRT at its default 384x288 playres, so
+# force_style numbers are playres units, not video pixels. Fonts scale
+# by 1920/288 = 6.67x and horizontal margins by 1080/384 = 2.81x:
+# FontSize 8 -> ~53px, MarginL/R 21 -> ~59px, MarginV 22 -> ~147px —
+# the same safe area as the ASS path.
+SRT_FONT_SIZE = 8
+SRT_MARGIN_LR = 21
+SRT_MARGIN_V = 22
+
+_DEV_RE = re.compile(r"[\u0900-\u097F\uA8E0-\uA8FF]+")
+_DEV_BOLD = "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"
+_DEV_REG = "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"
+_LATIN_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_LATIN_REG = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+_FONT_CACHE = {}
+
+
+def _caption_font(run, size, bold=True):
+    """Pillow font for one script run (Devanagari vs Latin); cached."""
+    if not _PIL_OK:
+        return None
+    path = (_DEV_BOLD if bold else _DEV_REG) if _DEV_RE.search(run) \
+        else (_LATIN_BOLD if bold else _LATIN_REG)
+    key = (path, size)
+    if key not in _FONT_CACHE:
+        try:
+            _FONT_CACHE[key] = (ImageFont.truetype(path, size)
+                                if os.path.exists(path) else None)
+        except Exception:  # noqa: BLE001
+            _FONT_CACHE[key] = None
+    font = _FONT_CACHE[key]
+    if font is None and _FONT_CACHE.get((_LATIN_BOLD, size)) is None:
+        try:
+            _FONT_CACHE[(_LATIN_BOLD, size)] = ImageFont.truetype(
+                _LATIN_BOLD, size) if os.path.exists(_LATIN_BOLD) else None
+        except Exception:  # noqa: BLE001
+            _FONT_CACHE[(_LATIN_BOLD, size)] = None
+        font = _FONT_CACHE[(_LATIN_BOLD, size)]
+    return font or _FONT_CACHE.get((_LATIN_BOLD, size))
+
+
+def _caption_split_runs(text):
+    runs, cur, cur_dev = [], "", None
+    for ch in text:
+        is_dev = bool(_DEV_RE.match(ch))
+        if cur_dev is None:
+            cur_dev, cur = is_dev, ch
+        elif is_dev == cur_dev:
+            cur += ch
+        else:
+            runs.append((cur_dev, cur))
+            cur_dev, cur = is_dev, ch
+    if cur:
+        runs.append((cur_dev, cur))
+    return runs
+
+
+def caption_text_width(text, size, bold=True):
+    """Rendered width (px) of `text` at `size` on the 1080-wide canvas,
+    measured with the real fonts. Without Pillow, falls back to a
+    conservative per-character estimate (never crashes captions)."""
+    if not text:
+        return 0.0
+    if not _PIL_OK:
+        return len(text) * size * 0.62
+    total = 0.0
+    for _, run in _caption_split_runs(text):
+        font = _caption_font(run, size, bold)
+        if font is None:
+            total += len(run) * size * 0.62
+        else:
+            total += font.getlength(run)
+    return total
+
+
+def _longest_fitting_prefix(word, size, max_width):
+    """Longest prefix of `word` that fits `max_width` px at `size`
+    (binary search); at least 1 character, so a too-long word is
+    hard-split instead of overflowing the frame."""
+    lo, hi = 1, len(word)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if caption_text_width(word[:mid], size) <= max_width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return max(1, lo)
+
+
+def _fit_word_pieces(words, font_size, max_width, min_font_size):
+    """Wrap `words` into lines of (word_index, piece) pairs, each line
+    <= `max_width` px. The font shrinks (down to `min_font_size`)
+    when a single word is too wide; a word that still does not fit is
+    hard-split across lines. Returns (lines, size)."""
+    size = font_size
+    while size > min_font_size and any(
+            caption_text_width(w, size) > max_width for w in words):
+        size -= 2
+    lines, cur, cur_w = [], [], 0.0
+    for idx, word in enumerate(words):
+        w = caption_text_width(word, size)
+        space = caption_text_width(" ", size) if cur else 0.0
+        if cur and cur_w + space + w <= max_width:
+            cur.append((idx, word))
+            cur_w += space + w
+            continue
+        if cur:
+            lines.append(cur)
+            cur, cur_w = [], 0.0
+        rest = word
+        while caption_text_width(rest, size) > max_width and len(rest) > 1:
+            cut = _longest_fitting_prefix(rest, size, max_width)
+            lines.append([(idx, rest[:cut])])
+            rest = rest[cut:]
+        cur = [(idx, rest)]
+        cur_w = caption_text_width(rest, size)
+    if cur:
+        lines.append(cur)
+    return lines, size
+
+
+def fit_caption_lines(text, font_size=CAPTION_FONT_SIZE,
+                      max_width=CAPTION_MAX_WIDTH,
+                      min_font_size=CAPTION_MIN_FONT_SIZE):
+    """Wrap `text` into lines that fit `max_width` px (default 960 =
+    1080 - 2*60 safe margins), shrinking the font down to
+    `min_font_size` when a line is too long. Returns (lines, size):
+    every returned line measures <= `max_width` px at the returned
+    size, so caption text can never run off the frame."""
+    words = [w for w in re.split(r"\s+", (text or "").strip()) if w]
+    if not words:
+        return [], font_size
+    fitted, size = _fit_word_pieces(words, font_size, max_width,
+                                    min_font_size)
+    return [" ".join(piece for _, piece in line) for line in fitted], size
+
 
 
 def _words(script):
@@ -133,20 +299,35 @@ def word_timings(script, audio_path=None, audio_duration=None,
 
 
 def to_srt(timings):
-    """Word/sentence timings -> SRT text (grouped 3 words per caption)."""
+    """Word/sentence timings -> SRT text.
+
+    Each caption is wrapped with fit_caption_lines so no line exceeds
+    the 960px safe width (1080 - 2*60); lines are joined with '\\n'
+    (SRT multi-line entries). Word timings group 3 words per caption;
+    sentence timings get one sentence per caption — three whole
+    sentences in one caption would never fit the frame.
+    """
     def ts(t):
         ms = int(round(t * 1000))
         return f"{ms//3600000:02d}:{(ms//60000)%60:02d}:{(ms//1000)%60:02d},{ms%1000:03d}"
 
     lines, group = [], []
+
+    def flush():
+        nonlocal group
+        if not group:
+            return
+        text = " ".join(g.get("word") or g.get("text", "") for g in group)
+        fitted, _size = fit_caption_lines(text)
+        lines.append(f"{len(lines)+1}\n{ts(group[0]['start'])} --> "
+                     f"{ts(group[-1]['end'])}\n" + "\n".join(fitted) + "\n")
+        group = []
+
     for i, item in enumerate(timings):
         group.append(item)
         is_last = i == len(timings) - 1
-        if len(group) == 3 or is_last:
-            text = " ".join(g.get("word") or g.get("text", "") for g in group)
-            lines.append(f"{len(lines)+1}\n{ts(group[0]['start'])} --> "
-                         f"{ts(group[-1]['end'])}\n{text}\n")
-            group = []
+        if "text" in item or len(group) == 3 or is_last:
+            flush()
     return "\n".join(lines)
 
 
@@ -201,10 +382,15 @@ def build_ass(timings, out_path):
     `timings` is the word_timings() list ({"word","start","end"} dicts;
     {"text",...} sentence dicts are accepted too). Each phrase shows
     whole, one cue per word-step, with the current word highlighted
-    gold (0xEEC45E) and the rest white. FontSize 28 matches the SRT
-    force_style in make_video, so on-screen size does not change when
-    switching SRT -> ASS. Raises ValueError on empty timings; the
-    caller falls back to SRT. Returns out_path.
+    gold (0xEEC45E) and the rest white.
+
+    Safe area: PlayResX/PlayResY equal the video (1080x1920), so the
+    style's FontSize 52 and MarginL/R 60 are real screen pixels — the
+    old 384x288 playres scaled FontSize 28 to ~187px and cut captions
+    off both edges. Every phrase is wrapped by fit_caption_lines()
+    (lines joined with \\N, font auto-shrunk per phrase via {\\fs})
+    so no line exceeds the 960px safe width. Raises ValueError on
+    empty timings; the caller falls back to SRT. Returns out_path.
     """
     words = []
     for item in timings or []:
@@ -218,8 +404,8 @@ def build_ass(timings, out_path):
         "[Script Info]",
         "Title: Celebrity_newx word captions",
         "ScriptType: v4.00+",
-        "PlayResX: 384",
-        "PlayResY: 288",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
         "WrapStyle: 2",
         "ScaledBorderAndShadow: yes",
         "",
@@ -229,28 +415,36 @@ def build_ass(timings, out_path):
          "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
          "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
          "MarginV, Encoding"),
-        ("Style: CN,Noto Sans Devanagari,28,&H00FFFFFF,&H00FFFFFF,"
-         "&H90000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,90,1"),
+        ("Style: CN,Noto Sans Devanagari,52,&H00FFFFFF,&H00FFFFFF,"
+         "&H90000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,60,60,150,1"),
         "",
         "[Events]",
         ("Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
          "MarginV, Effect, Text"),
     ]
     for phrase in _phrase_groups(words):
+        phrase_words = [w for w, _, _ in phrase]
+        fitted, size = _fit_word_pieces(
+            phrase_words, CAPTION_FONT_SIZE, CAPTION_MAX_WIDTH,
+            CAPTION_MIN_FONT_SIZE)
+        fs = f"{{\\fs{size}}}" if size != CAPTION_FONT_SIZE else ""
         for j, (word, s, e) in enumerate(phrase):
             end = phrase[j + 1][1] if j + 1 < len(phrase) else e
             end = max(end, s + 0.08)
-            parts = []
-            for k, (w2, _, _) in enumerate(phrase):
-                w2 = _clean_ass(w2)
-                if k == j:
-                    parts.append("{\\c&H" + GOLD_ASS + "&}" + w2 +
-                                 "{\\c&H" + WHITE_ASS + "&}")
-                else:
-                    parts.append(w2)
+            line_strs = []
+            for line in fitted:
+                parts = []
+                for idx, piece in line:
+                    piece = _clean_ass(piece)
+                    if idx == j:
+                        parts.append("{\\c&H" + GOLD_ASS + "&}" + piece +
+                                     "{\\c&H" + WHITE_ASS + "&}")
+                    else:
+                        parts.append(piece)
+                line_strs.append(" ".join(parts))
             lines.append(
                 f"Dialogue: 0,{ass_ts(s)},{ass_ts(end)},CN,,0,0,0,,"
-                + " ".join(parts))
+                + fs + "\\N".join(line_strs))
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return out_path

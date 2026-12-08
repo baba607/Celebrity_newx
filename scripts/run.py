@@ -89,6 +89,19 @@ def pick_topic(bank, state, slot, remote=None):
     return None
 
 
+def _photo_credits(workdir="output/work"):
+    """Photo credit line make_video.py saved (description only).
+
+    "" when no Commons photo was used — the caller must not invent
+    credits. Never raises."""
+    try:
+        with open(os.path.join(workdir, "photo_credits.txt"),
+                  encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def publish_all(video, meta, dry_run):
     """Returns (results dict, failed_required list)."""
     results, failed = {}, []
@@ -268,10 +281,13 @@ def run_slot(slot, dry_run):
         video = f"output/video_{slot.replace(':', '')}.mp4"
         subprocess.run([sys.executable, "scripts/make_video.py", "--script",
                         "output/evergreen_script.txt", "--topic",
-                        topic["topic"], "--slot", slot, "--out", video],
+                        topic["topic"], "--image-query",
+                        ev_data.get("who", ""), "--slot", slot, "--out",
+                        video],
                        check=True)
         meta = generate_meta(topic["script"], topic.get("hook", ""),
-                             topic.get("topic", topic.get("id", "")), slot)
+                             topic.get("topic", topic.get("id", "")), slot,
+                             photo_credits=_photo_credits())
         save_json("output/meta.json", meta)
         entry = add_to_vault(video, topic["id"], slot, meta,
                              fingerprint=script_fingerprint(
@@ -315,7 +331,8 @@ def run_slot(slot, dry_run):
                     "output/drafts.json", "--slot", slot, "--out", video],
                    check=True)
     meta = generate_meta(topic["script"], topic.get("hook", ""),
-                         topic.get("topic", topic.get("id", "")), slot)
+                         topic.get("topic", topic.get("id", "")), slot,
+                         photo_credits=_photo_credits())
     save_json("output/meta.json", meta)
 
     entry = add_to_vault(video, topic["id"], slot, meta,

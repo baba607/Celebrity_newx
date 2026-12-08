@@ -38,7 +38,8 @@ def _keywords(script, topic="", limit=5):
     return out
 
 
-def deterministic_meta(script, hook="", topic="", slot="06:00"):
+def deterministic_meta(script, hook="", topic="", slot="06:00",
+                       photo_credits=""):
     """Content-extractive fallback — always works, no AI needed."""
     kws = _keywords(script, topic)
     main = kws[0] if kws else "ताज़ा खबरें"
@@ -48,6 +49,9 @@ def deterministic_meta(script, hook="", topic="", slot="06:00"):
     first_line = script.strip().splitlines()[0] if script.strip() else ""
     caption = (f"{first_line}\n\n{script.strip()[:220]}…\n\n"
                f"ऐसी ही ताज़ा खबरों के लिए फॉलो करें @{CHANNEL.lower()}")
+    if photo_credits:
+        # Photo credit belongs in the description only, never on screen.
+        caption = f"{caption}\n\n{photo_credits}"
     tags = kws[:8] + ["Hindi News", "Celebrity_newx"]
     hashtags = [f"#{re.sub(r'[^\\u0900-\\u097Fa-zA-Z0-9]', '', k)}"
                 for k in kws[:5]]
@@ -114,17 +118,25 @@ def validate_meta(meta, script, topic=""):
     return meta
 
 
-def generate_meta(script, hook="", topic="", slot="06:00"):
-    """AI first, deterministic fallback, one repair attempt. Never raises."""
+def generate_meta(script, hook="", topic="", slot="06:00",
+                  photo_credits=""):
+    """AI first, deterministic fallback, one repair attempt. Never raises.
+
+    `photo_credits` (from make_video's photo_credits.txt sidecar) is
+    appended to the description/caption only — never on screen."""
     try:
         meta = _ai_meta(script, hook, topic)
     except Exception as e:  # noqa: BLE001
         print(f"[meta] AI metadata failed: {e}")
         meta = None
     if not meta or not meta.get("title"):
-        meta = deterministic_meta(script, hook, topic, slot)
+        meta = deterministic_meta(script, hook, topic, slot, photo_credits)
     else:
         meta.setdefault("description", meta.get("caption", ""))
+        if photo_credits:
+            for key in ("description", "caption"):
+                if meta.get(key) and photo_credits not in meta[key]:
+                    meta[key] = f"{meta[key]}\n\n{photo_credits}"
     return validate_meta(meta, script, topic)
 
 
@@ -134,11 +146,15 @@ if __name__ == "__main__":
     ap.add_argument("--script", required=True)
     ap.add_argument("--hook", default="")
     ap.add_argument("--topic", default="")
+    ap.add_argument("--photo-credits", default="",
+                    help="Photo credit line for the description only "
+                         "(from make_video's photo_credits.txt sidecar).")
     ap.add_argument("--out", default="output/meta.json")
     a = ap.parse_args()
     with open(a.script, encoding="utf-8") as f:
         script = f.read()
-    meta = generate_meta(script, a.hook, a.topic)
+    meta = generate_meta(script, a.hook, a.topic,
+                         photo_credits=a.photo_credits)
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
