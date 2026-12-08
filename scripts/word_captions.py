@@ -20,18 +20,34 @@ def _sentences(script):
     return parts or [script.strip()]
 
 
-def whisper_word_timings(audio_path, script, model="tiny"):
+def _load_whisper_model(model, WhisperModel):
+    """Load faster-whisper `model` (CPU, int8); if that model fails to
+    load, fall back to 'tiny' once — captions must never block the
+    build."""
+    try:
+        return WhisperModel(model, device="cpu", compute_type="int8")
+    except Exception as e:  # noqa: BLE001
+        if model == "tiny":
+            raise
+        print(f"[captions] whisper model '{model}' failed to load "
+              f"({e}) — falling back to 'tiny'")
+        return WhisperModel("tiny", device="cpu", compute_type="int8")
+
+
+def whisper_word_timings(audio_path, script, model=None):
     """Return [{'word':..., 'start':..., 'end':...}] via faster-whisper.
 
     Whisper's recognised words are discarded; its word timestamps are
-    aligned onto the script's own words by order.
+    aligned onto the script's own words by order. Model: WHISPER_MODEL
+    env or "small" by default; "tiny" only if "small" fails to load.
     """
+    model = model or os.environ.get("WHISPER_MODEL", "small")
     try:
         from faster_whisper import WhisperModel
     except ImportError:
         return []
     try:
-        model_obj = WhisperModel(model, device="cpu", compute_type="int8")
+        model_obj = _load_whisper_model(model, WhisperModel)
         try:
             segments, _ = model_obj.transcribe(audio_path, language="hi",
                                                word_timestamps=True)
@@ -132,6 +148,112 @@ def to_srt(timings):
                          f"{ts(group[-1]['end'])}\n{text}\n")
             group = []
     return "\n".join(lines)
+
+
+# --- karaoke ASS captions (Rahasya style) ---------------------------------
+GOLD_RGB = "EEC45E"   # channel gold 0xEEC45E; ASS uses BGR order -> 5EC4EE
+WHITE_RGB = "FFFFFF"
+PHRASE_MAX = 5        # words per karaoke phrase
+
+
+def rgb_to_ass_bgr(rgb):
+    """'EEC45E' (RGB hex) -> '5EC4EE' (ASS BGR order)."""
+    rgb = rgb.strip().lstrip("#").upper()
+    return f"{rgb[4:6]}{rgb[2:4]}{rgb[0:2]}"
+
+
+GOLD_ASS = rgb_to_ass_bgr(GOLD_RGB)
+WHITE_ASS = rgb_to_ass_bgr(WHITE_RGB)
+
+
+def ass_ts(sec):
+    """ASS timestamp: H:MM:SS.cc (centiseconds)."""
+    cs = int(round(max(0.0, sec) * 100))
+    h, cs = divmod(cs, 360000)
+    m, cs = divmod(cs, 6000)
+    s, cs = divmod(cs, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _clean_ass(word):
+    # ASS override braces/backslashes in the text would break the style.
+    return word.replace("{", "").replace("}", "").replace("\\", "")
+
+
+def _phrase_groups(timed_words, max_words=PHRASE_MAX):
+    """Split timed words into balanced phrases of up to `max_words`."""
+    n = len(timed_words)
+    if n == 0:
+        return []
+    nphr = max(1, -(-n // max_words))
+    base, rem = divmod(n, nphr)
+    groups, i = [], 0
+    for p in range(nphr):
+        size = base + (1 if p < rem else 0)
+        groups.append(list(timed_words[i:i + size]))
+        i += size
+    return groups
+
+
+def build_ass(timings, out_path):
+    """Word timings -> karaoke ASS file; the spoken word is gold.
+
+    `timings` is the word_timings() list ({"word","start","end"} dicts;
+    {"text",...} sentence dicts are accepted too). Each phrase shows
+    whole, one cue per word-step, with the current word highlighted
+    gold (0xEEC45E) and the rest white. FontSize 28 matches the SRT
+    force_style in make_video, so on-screen size does not change when
+    switching SRT -> ASS. Raises ValueError on empty timings; the
+    caller falls back to SRT. Returns out_path.
+    """
+    words = []
+    for item in timings or []:
+        text = item.get("word") or item.get("text", "")
+        if text:
+            words.append((str(text), float(item["start"]),
+                          float(item["end"])))
+    if not words:
+        raise ValueError("build_ass: no word timings")
+    lines = [
+        "[Script Info]",
+        "Title: Celebrity_newx word captions",
+        "ScriptType: v4.00+",
+        "PlayResX: 384",
+        "PlayResY: 288",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        ("Format: Name, Fontname, Fontsize, PrimaryColour, "
+         "SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
+         "MarginV, Encoding"),
+        ("Style: CN,Noto Sans Devanagari,28,&H00FFFFFF,&H00FFFFFF,"
+         "&H90000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,90,1"),
+        "",
+        "[Events]",
+        ("Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
+         "MarginV, Effect, Text"),
+    ]
+    for phrase in _phrase_groups(words):
+        for j, (word, s, e) in enumerate(phrase):
+            end = phrase[j + 1][1] if j + 1 < len(phrase) else e
+            end = max(end, s + 0.08)
+            parts = []
+            for k, (w2, _, _) in enumerate(phrase):
+                w2 = _clean_ass(w2)
+                if k == j:
+                    parts.append("{\\c&H" + GOLD_ASS + "&}" + w2 +
+                                 "{\\c&H" + WHITE_ASS + "&}")
+                else:
+                    parts.append(w2)
+            lines.append(
+                f"Dialogue: 0,{ass_ts(s)},{ass_ts(end)},CN,,0,0,0,,"
+                + " ".join(parts))
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return out_path
 
 
 def main():

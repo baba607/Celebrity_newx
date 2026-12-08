@@ -9,7 +9,9 @@ Live run #4 failed with 400 on media_publish because publish was called
 immediately after container creation, while the container was still
 processing. This module now polls the container status until FINISHED
 before publishing, and retries media_publish once after a 30s wait if
-it returns 400.
+it returns 400. Graph API v25.0; the container is created with
+share_to_feed=true so the Reel also appears in the feed; after a
+successful publish the permalink is fetched and logged.
 """
 import os
 import sys
@@ -20,10 +22,10 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gh_release import temporary_public_url, delete_release  # noqa: E402
 
-GRAPH = "https://graph.facebook.com/v21.0"
+GRAPH = "https://graph.facebook.com/v25.0"
 
 POLL_INTERVAL_SECONDS = 10
-POLL_TIMEOUT_SECONDS = 300  # 5 minutes
+POLL_TIMEOUT_SECONDS = 600  # 10 minutes (60 x 10s polls)
 PUBLISH_RETRY_WAIT_SECONDS = 30
 
 
@@ -72,6 +74,19 @@ def _publish_once(ig_user, creation_id, token):
     return mid
 
 
+def get_permalink(media_id, token):
+    """GET /{media_id}?fields=permalink. Returns the permalink URL."""
+    r = requests.get(f"{GRAPH}/{media_id}",
+                     params={"fields": "permalink", "access_token": token},
+                     timeout=60)
+    r.raise_for_status()
+    link = r.json().get("permalink")
+    if not link:
+        raise RuntimeError(f"Instagram permalink missing for {media_id}: "
+                           f"{r.text}")
+    return link
+
+
 def publish(video_path, meta, dry_run=False):
     caption = meta.get("caption", meta.get("title", ""))
     ig_user = os.environ.get("IG_USER_ID")
@@ -86,6 +101,7 @@ def publish(video_path, meta, dry_run=False):
     try:
         r = requests.post(f"{GRAPH}/{ig_user}/media", data={
             "media_type": "REELS", "video_url": url, "caption": caption,
+            "share_to_feed": "true",
             "access_token": token}, timeout=120)
         r.raise_for_status()
         creation_id = r.json().get("id")
@@ -107,7 +123,18 @@ def publish(video_path, meta, dry_run=False):
             time.sleep(PUBLISH_RETRY_WAIT_SECONDS)
             wait_for_finished(creation_id, token)
             mid = _publish_once(ig_user, creation_id, token)
-        print(f"[ig] published reel {mid}")
+        try:
+            permalink = get_permalink(mid, token)
+        except Exception as e:  # noqa: BLE001
+            # The Reel is live; a failed permalink lookup must not fail
+            # the publish — log loudly and carry on.
+            print(f"[ig] WARNING: published {mid} but permalink fetch "
+                  f"failed: {e}", file=sys.stderr)
+            permalink = None
+        if permalink:
+            print(f"[ig] published reel {mid} — {permalink}")
+        else:
+            print(f"[ig] published reel {mid}")
         return mid
     finally:
         # Temporary release is deleted immediately, success or failure.

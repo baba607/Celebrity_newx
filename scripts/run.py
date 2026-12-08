@@ -20,7 +20,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gen_meta import generate_meta  # noqa: E402
-from vault import add_to_vault, pending_entries, mark_published, remove_entry, is_complete  # noqa: E402
+from vault import (add_to_vault, pending_entries, mark_published,  # noqa: E402
+                   remove_entry, is_complete, fingerprints, get_video,  # noqa: E402
+                   record_failed_attempt, MAX_ATTEMPTS)  # noqa: E402
 import publish_yt, publish_fb, publish_ig, publish_tg, publish_threads  # noqa: E402
 from post_comment import post_first_comments  # noqa: E402
 
@@ -42,12 +44,42 @@ def save_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def _use_remote_vault(dry_run):
+    """Release-backed vault for live runs; local vault otherwise.
+
+    The offline unit-test gate runs with GITHUB_TOKEN set, so the token
+    alone must NOT switch the vault remote — VAULT_REMOTE=0 forces
+    local (tests use it), dry-run never touches the release, and a
+    live run without a token falls back to the local vault with a
+    loud warning.
+    """
+    if dry_run:
+        return False
+    if os.environ.get("VAULT_REMOTE") == "0":
+        return False
+    if os.environ.get("VAULT_REMOTE") == "1":
+        return True
+    if os.environ.get("GITHUB_TOKEN"):
+        return True
+    print("[run] WARNING: GITHUB_TOKEN not set — using the local vault "
+          "(output/vault/); the release vault will not see this video",
+          file=sys.stderr)
+    return False
+
+
 def script_fingerprint(script):
     return hashlib.sha256(script.encode("utf-8")).hexdigest()[:16]
 
 
-def pick_topic(bank, state, slot):
+def pick_topic(bank, state, slot, remote=None):
     posted = {p.get("fingerprint") for p in state.get("posts", [])}
+    try:
+        # Same script under another id, already in the vault (pending,
+        # done or quarantined) — never post it twice.
+        posted |= fingerprints(remote=remote)
+    except Exception as e:  # noqa: BLE001
+        print(f"[run] WARNING: vault fingerprint check failed: {e}",
+              file=sys.stderr)
     for t in bank.get("topics", []):
         if t.get("slot") != slot or not t.get("script"):
             continue
@@ -85,20 +117,23 @@ def record(state, topic, slot, meta, results, failed):
     save_json("state.json", state)
 
 
-def publish_missing(entry, dry_run):
+def publish_missing(entry, dry_run, video_path=None):
     """Publish ONLY the required platforms not yet marked published in
     the vault entry's status — never re-post to a platform that already
     confirmed. Returns (results, failed_required) for attempted platforms
-    only. Dry-run attempts nothing and returns dry-run markers."""
+    only. Dry-run attempts nothing and returns dry-run markers.
+    `video_path` overrides entry["video"] (vault retry downloads the
+    release asset to output/vault/ first)."""
     status = entry.get("status", {}) or {}
     missing = [p for p in REQUIRED if not status.get(p)]
     if dry_run:
         return ({p: "dry-run" for p in missing}, [])
     results, failed = {}, []
+    video = video_path or entry["video"]
     for platform in missing:
         try:
             results[platform] = PUBLISHERS[platform](
-                entry["video"], entry["meta"], dry_run)
+                video, entry["meta"], dry_run)
         except Exception as e:  # noqa: BLE001
             results[platform] = f"FAILED: {e}"
             failed.append(platform)
@@ -106,29 +141,51 @@ def publish_missing(entry, dry_run):
     return results, failed
 
 
-def retry_vault(state, dry_run):
+def retry_vault(state, dry_run, remote=None):
     """Retry vault entries first. Returns True if a vault video was published.
 
     Only the platforms still missing for that entry are (re)published —
     a YouTube/Facebook post that already succeeded is never posted again.
+    In remote mode the vault video asset is downloaded from the `vault`
+    release to output/vault/ before publishing. After MAX_ATTEMPTS
+    failed runs the entry is quarantined and stops blocking new builds.
     Dry-run never consumes a vault entry: nothing is removed or recorded
     as posted, so the same entry is retried for real later.
     """
-    for entry in pending_entries():
+    if remote is None:
+        remote = _use_remote_vault(dry_run)
+    for entry in pending_entries(remote=remote):
         print(f"[run] retrying vault entry {entry['topic_id']} slot {entry['slot']}")
         if dry_run:
             print(f"[run] dry-run: vault entry {entry['topic_id']} kept, "
                   "nothing recorded as posted")
             return False
-        results, failed = publish_missing(entry, dry_run)
+        video_path = os.path.join(
+            "output", "vault",
+            f"{entry['topic_id']}_{entry['slot'].replace(':', '')}.mp4")
+        os.makedirs("output/vault", exist_ok=True)
+        try:
+            get_video(entry, video_path, remote=remote)
+        except Exception as e:  # noqa: BLE001
+            print(f"[run] vault video for {entry['topic_id']} "
+                  f"unavailable: {e}", file=sys.stderr)
+            return False
+        entry["video"] = video_path
+        results, failed = publish_missing(entry, dry_run,
+                                          video_path=video_path)
         updated_status = dict(entry.get("status", {}) or {})
         for platform, val in results.items():
             if isinstance(val, str) and val not in ("dry-run",) and not val.startswith("FAILED"):
-                mark_published(entry, platform)
+                mark_published(entry, platform, remote=remote)
                 updated_status[platform] = True
         if not failed and all(updated_status.get(p) for p in REQUIRED):
-            remove_entry(entry)
+            remove_entry(entry, remote=remote)
             print(f"[run] vault entry {entry['topic_id']} complete — removed from vault")
+        elif failed:
+            if record_failed_attempt(entry, remote=remote):
+                print(f"[run] QUARANTINED vault entry {entry['topic_id']} "
+                      f"after {MAX_ATTEMPTS} failed attempts — video kept, "
+                      "no longer blocking new builds")
         record(state, {"id": entry["topic_id"], "script": ""}, entry["slot"],
                entry["meta"], results, failed)
         if failed:
@@ -140,21 +197,35 @@ def retry_vault(state, dry_run):
 def run_slot(slot, dry_run):
     bank = load_json("topics.json", {"topics": []})
     state = load_json("state.json", {"posts": []})
-    if retry_vault(state, dry_run):
+    remote = _use_remote_vault(dry_run)
+    if retry_vault(state, dry_run, remote=remote):
         return 0
 
-    # Fresh news -> verify (balanced: never blocks all videos on its
-    # own) -> scripts for this slot.
+    # Fresh news -> agent pipeline (trend -> research -> verify + SEO)
+    # -> scripts for this slot. The pipeline NEVER blocks the slot:
+    # if it fails, fall back to the old verify_news.py path.
     subprocess.run([sys.executable, "scripts/fetch_news.py", "--config",
                     "config/topics.yaml", "--out", "output/news.json",
                     "--run", slot], check=True)
-    verify = subprocess.run([sys.executable, "scripts/verify_news.py",
-                             "--news", "output/news.json",
-                             "--out", "output/verified_news.json",
-                             "--report-json", "output/report.json",
-                             "--report-md", "output/report.md",
-                             "--config", "config/topics.yaml"])
-    if verify.returncode != 0:
+    pipeline = subprocess.run([sys.executable, "-m", "scripts.agents.pipeline",
+                               "--news", "output/news.json",
+                               "--out", "output/pipeline.json",
+                               "--verified-out", "output/verified_news.json",
+                               "--config", "config/topics.yaml"])
+    if pipeline.returncode == 0 and os.path.exists("output/verified_news.json"):
+        print("[run] agent pipeline OK — trend/research/verify+SEO done, "
+              "skipping standalone verify_news.py")
+        verify = None
+    else:
+        print("[run] WARNING: agent pipeline failed — falling back to "
+              "verify_news.py", file=sys.stderr)
+        verify = subprocess.run([sys.executable, "scripts/verify_news.py",
+                                 "--news", "output/news.json",
+                                 "--out", "output/verified_news.json",
+                                 "--report-json", "output/report.json",
+                                 "--report-md", "output/report.md",
+                                 "--config", "config/topics.yaml"])
+    if verify is not None and verify.returncode != 0:
         # Verification failed (not "no usable story"): fall back to raw
         # news so one broken step does not kill the whole slot.
         print("[run] WARNING: verify_news.py failed — falling back to "
@@ -164,7 +235,7 @@ def run_slot(slot, dry_run):
                     "output/verified_news.json", "--topics", "topics.json",
                     "--out", "output/drafts.json", "--slot", slot], check=True)
     bank = load_json("topics.json", {"topics": []})
-    topic = pick_topic(bank, state, slot)
+    topic = pick_topic(bank, state, slot, remote=remote)
     if not topic:
         print(f"ERROR: no ready script for slot {slot} — run script-drafts "
               "first; never post filler", file=sys.stderr)
@@ -178,7 +249,9 @@ def run_slot(slot, dry_run):
                          topic.get("topic", topic.get("id", "")), slot)
     save_json("output/meta.json", meta)
 
-    entry = add_to_vault(video, topic["id"], slot, meta)
+    entry = add_to_vault(video, topic["id"], slot, meta,
+                         fingerprint=script_fingerprint(topic.get("script", "")),
+                         remote=remote)
     results, failed = publish_all(video, meta, dry_run)
     if dry_run:
         # Dry-run must not consume the topic: keep the vault entry and
@@ -188,14 +261,24 @@ def run_slot(slot, dry_run):
         return 0
     for platform, val in results.items():
         if isinstance(val, str) and val != "dry-run" and not str(val).startswith("FAILED"):
-            mark_published(entry, platform)
+            mark_published(entry, platform, remote=remote)
     if not failed:
-        remove_entry(entry)
+        remove_entry(entry, remote=remote)
         ids = {p: v for p, v in results.items()
                if isinstance(v, str) and v != "dry-run" and not v.startswith("FAILED")}
         post_first_comments(ids)
     record(state, topic, slot, meta, results, failed)
+    # Agent 5 — insights/self-learning: never blocks the slot.
+    try:
+        subprocess.run([sys.executable, "-m", "scripts.agents.insights_agent",
+                        "--state", "state.json",
+                        "--insights", "output/insights.json",
+                        "--config", "config/topics.yaml"],
+                       check=False)
+    except Exception as e:  # noqa: BLE001
+        print(f"[run] WARNING: insights agent failed: {e}", file=sys.stderr)
     if failed:
+        record_failed_attempt(entry, remote=remote)
         print(f"[run] FAILED required platforms: {failed} — recorded in state.json",
               file=sys.stderr)
         return 1

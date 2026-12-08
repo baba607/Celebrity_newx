@@ -3,14 +3,20 @@
 
 Canvas 1080x1920, 30fps, H.264 MP4, 60-90 seconds.
 TTS chain (first success wins; video never stops for TTS):
-  1. Google Cloud TTS, voice hi-IN-Neural2-B (GOOGLE_TTS_VOICE) — only
+  1. Kokoro-82M via kokoro-onnx, voice hm_omega (KOKORO_TTS_VOICE),
+     lang="hi", Devanagari direct — A/B-tested clean, no "anus"
+     artifact (the artifact only appeared WITHOUT lang="hi").
+     KOKORO_TTS=off skips it. Model is a lazy singleton.
+  2. Google Cloud TTS, voice hi-IN-Neural2-B (GOOGLE_TTS_VOICE) — only
      when GOOGLE_TTS_API_KEY is set; it handles Devanagari natively.
-  2. Kokoro-82M via kokoro-onnx, voice hm_omega (KOKORO_TTS_VOICE),
-     fed ROMAN Hindi: Devanagari-direct Kokoro appends an "anus/enus"
-     sound at the end of every utterance (verified by transcription).
-  3. edge-tts, voice hi-IN-MadhurNeural, rate +1% (TTS_RATE), pitch -2Hz (TTS_PITCH)
-Narration is sentence-by-sentence; digits are converted for TTS only
-(see hindi_numbers.py) — captions always show the original digits.
+  3. Azure Speech (AZURE_SPEECH_KEY + AZURE_SPEECH_REGION, default
+     centralindia), voice hi-IN-SwaraNeural with hi-IN-MadhurNeural
+     fallback — same voice family as edge-tts but with full SSML
+     control (Rahasya Bharat pattern). Skipped when no key is set.
+  4. edge-tts, voice hi-IN-MadhurNeural, rate +1% (TTS_RATE), pitch -2Hz (TTS_PITCH)
+Narration is sentence-by-sentence; _tts_normalize converts digits to
+Hindi words and known Latin words to Devanagari for TTS only —
+captions always show the original script.
 Visuals: Wikimedia real photos -> Agnes AI -> Pollinations -> Pixabay/Pexels.
 Ken Burns: zoompan z='min(zoom+0.0007,1.14)', s=1080x1920, fps=30.
 Hook/title overlay: Noto Sans Devanagari Bold, hook white fontsize 84
@@ -18,28 +24,40 @@ black border 3, title gold 0xEEC45E fontsize 64.
 Captions: word-timed via faster-whisper (words always the script's own),
 fallback to sentence captions from TTS timings. Never block the build.
 Music: assets/music.json, free CC tracks, volume 0.25 (MUSIC_VOLUME),
-fade-in 2s, looped/trimmed to video length.
+fade-in 2s, looped/trimmed to video length. Tracks are bundled in the
+repo as base64 (assets/music/*.b64) and decoded first — no download,
+no 429 risk; the URL download is fallback only.
+Captions: karaoke ASS (gold spoken word) via word_captions.build_ass,
+fallback to sentence SRT from TTS timings. Never block the build.
+Sentence audio: auto-editor trims dead air (--margin 0.35s) when the
+CLI is present, with a 0.08s gap between sentences; any trim failure
+keeps the original audio.
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hindi_numbers import convert_for_tts  # noqa: E402
 from stock_media import fetch_visuals  # noqa: E402
-from word_captions import word_timings, to_srt  # noqa: E402
+from word_captions import word_timings, to_srt, build_ass  # noqa: E402
 
 W, H = 1080, 1920
 FPS = 30
 TARGET_MIN, TARGET_MAX = 60, 90
 KOKORO_VOICE = os.environ.get("KOKORO_TTS_VOICE", "hm_omega")
 GOOGLE_TTS_VOICE = os.environ.get("GOOGLE_TTS_VOICE", "hi-IN-Neural2-B")
+AZURE_TTS_VOICE = os.environ.get("AZURE_TTS_VOICE", "hi-IN-SwaraNeural")
+AZURE_TTS_FALLBACK_VOICE = "hi-IN-MadhurNeural"
 TTS_RATE = os.environ.get("TTS_RATE", "+1%")
 TTS_PITCH = os.environ.get("TTS_PITCH", "-2Hz")
 MUSIC_VOLUME = float(os.environ.get("MUSIC_VOLUME", "0.25"))
+# Silence between sentences (seconds) — speech must not sound clipped.
+SENTENCE_GAP = 0.08
 HOOK_FONTSIZE, TITLE_FONTSIZE = 84, 64
 TITLE_GOLD = (238, 196, 94)  # 0xEEC45E
 WHITE = (255, 255, 255)
@@ -117,96 +135,49 @@ def sentences(script):
 
 
 # --- Devanagari -> Roman (Hinglish) transliteration -----------------------
-# Kokoro's Devanagari handling appends an "anus/enus" sound at the end of
-# EVERY Hindi utterance (verified by transcription), while the SAME
-# sentence in Roman letters is clean. So Kokoro is always fed Roman
-# Hindi; captions still show the original Devanagari. Google TTS and
-# edge-tts handle Devanagari natively and are NOT romanized.
-_DEV_RE = re.compile(r"[\u0900-\u097F]+")
-_ROMAN_CONS = {
-    'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n',
-    'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n',
-    'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n',
-    'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n',
-    'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm',
-    'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh',
-    'स': 's', 'ह': 'h', 'क्ष': 'ksh', 'त्र': 'tr', 'ज्ञ': 'gy',
-    'क़': 'q', 'ख़': 'kh', 'ग़': 'g', 'ज़': 'z', 'फ़': 'f',
-    'ड़': 'r', 'ढ़': 'rh',
+# --- TTS normalization (Rahasya Bharat, copied pattern) -----------------
+# Kokoro lang="hi" speaks Devanagari DIRECTLY and cleanly (A/B-tested:
+# lang="hi" transcription has no "anus" artifact; without lang it
+# appended one after every sentence). So Devanagari is NEVER romanized
+# for TTS — the earlier devanagari_to_roman() workaround is deleted.
+# Latin words in the script (Instagram, subscribe...) are mapped to
+# Devanagari so the Hindi voice does not mangle them, and digits become
+# Hindi words via hindi_numbers.convert_for_tts. Captions keep the
+# original script; this is TTS-only.
+_TTS_LATIN_MAP = {
+    "instagram": "इंस्टाग्राम", "facebook": "फ़ेसबुक",
+    "youtube": "यूट्यूब", "whatsapp": "व्हाट्सऐप",
+    "telegram": "टेलीग्राम", "twitter": "ट्विटर",
+    "subscribe": "सब्सक्राइब", "subscribed": "सब्सक्राइब किया",
+    "subscriber": "सब्सक्राइबर", "subscribers": "सब्सक्राइबर्स",
+    "follow": "फ़ॉलो", "followers": "फ़ॉलोवर्स",
+    "comment": "कमेंट", "comments": "कमेंट्स",
+    "channel": "चैनल", "like": "लाइक", "share": "शेयर",
+    "shorts": "शॉर्ट्स", "video": "वीडियो", "videos": "वीडियो",
+    "reels": "रील्स", "reel": "रील", "post": "पोस्ट",
+    "online": "ऑनलाइन", "link": "लिंक", "page": "पेज",
+    "unesco": "यूनेस्को", "dna": "डीएनए", "ai": "एआई",
 }
-_ROMAN_VOWEL = {'अ': 'a', 'आ': 'aa', 'इ': 'i', 'ई': 'ee', 'उ': 'u',
-                'ऊ': 'oo', 'ऋ': 'ri', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o',
-                'औ': 'au', 'ऑ': 'o', 'ऍ': 'e'}
-_ROMAN_SIGN = {'ा': 'aa', 'ि': 'i', 'ी': 'ee', 'ु': 'u', 'ू': 'oo',
-               'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au',
-               'ॉ': 'o'}
-# Acronyms spoken letter-by-letter (आईपीएल -> IPL, not "aaipeeel").
-_ROMAN_ACRONYMS = {'आईपीएल': 'IPL', 'बीसीसीआई': 'BCCI', 'आरसीबी': 'RCB',
-                    'सीएसके': 'CSK', 'एमआई': 'MI', 'केकेआर': 'KKR',
-                    'आरआर': 'RR', 'एसआरएच': 'SRH', 'डीसी': 'DC',
-                    'पीबीकेएस': 'PBKS', 'जीटी': 'GT', 'एलएसजी': 'LSG',
-                    'पीएम': 'PM', 'सीएम': 'CM', 'बीजेपी': 'BJP',
-                    'यूपी': 'UP', 'एमपी': 'MP', 'टी20': 'T20'}
 
 
-def _roman_word(w):
-    """Transliterate one Devanagari word to Roman Hindi."""
-    if w in _ROMAN_ACRONYMS:
-        return _ROMAN_ACRONYMS[w]
-    out = []
-    i, n = 0, len(w)
-    pending_a = False  # previous consonant waiting for its inherent 'a'
-    while i < n:
-        ch = w[i]
-        if i + 1 < n and w[i + 1] == '़' and ch + '़' in _ROMAN_CONS:
-            if pending_a:
-                out.append('a')
-            out.append(_ROMAN_CONS[ch + '़'])
-            pending_a = True
-            i += 2
-            continue
-        if ch in _ROMAN_CONS:
-            if pending_a:
-                out.append('a')
-            out.append(_ROMAN_CONS[ch])
-            pending_a = True
-        elif ch in _ROMAN_VOWEL:
-            if pending_a:
-                out.append('a')
-                pending_a = False
-            out.append(_ROMAN_VOWEL[ch])
-            if i + 1 < n and w[i + 1] == '़':  # ऑ / ऍ decomposed form
-                i += 1
-        elif ch in _ROMAN_SIGN:  # vowel sign replaces the inherent 'a'
-            pending_a = False
-            out.append(_ROMAN_SIGN[ch])
-        elif ch == '्':  # virama: suppress inherent 'a'
-            pending_a = False
-        elif ch in ('ं', 'ँ'):  # anusvara / chandrabindu
-            pending_a = False
-            out.append('n')
-        elif ch == 'ः':
-            pending_a = False
-            out.append('h')
-        else:
-            if pending_a:
-                out.append('a')
-                pending_a = False
-            out.append(ch)
-        i += 1
-    # Word-final inherent 'a' is silent in Hindi (खबर -> khabar).
-    return ''.join(out)
+def _tts_normalize(text):
+    """Numbers -> Hindi words, then known Latin words -> Devanagari.
+    Applied before EVERY TTS engine, not just Kokoro."""
+    text = convert_for_tts(text)
+
+    def repl(m):
+        return _TTS_LATIN_MAP.get(m.group(0).lower(), m.group(0))
+    return re.sub(r"[A-Za-z]+", repl, text)
 
 
-def devanagari_to_roman(text):
-    """Devanagari Hindi -> Roman (Hinglish) letters. Latin text, digits
-    and punctuation pass through unchanged; the Devanagari danda is
-    turned into a full stop so no Devanagari code point remains."""
-    text = text.replace("।", ".").replace("॥", ".")
-    return _DEV_RE.sub(lambda m: _roman_word(m.group(0)), text)
+def _rate_float():
+    """TTS_RATE '+1%' -> 1.01 (Kokoro speed / Google speakingRate)."""
+    try:
+        return 1.0 + float(TTS_RATE.strip().rstrip("%")) / 100.0
+    except Exception:  # noqa: BLE001
+        return 1.0
 
 
-# --- TTS chain -------------------------------------------------------------
 def _audio_duration(path):
     try:
         out = subprocess.check_output(
@@ -272,13 +243,17 @@ def _ensure_kokoro_files(cache):
     return model, voices
 
 
+_KOKORO_MODEL = None  # lazy singleton — the ~350 MB model is loaded
+# once per run, not once per sentence (Rahasya Bharat pattern).
+
+
 def _tts_kokoro(text, out_path):
-    """Kokoro-82M, voice hm_omega. Downloads model files when missing
-    instead of silently skipping; only skips if the download genuinely
-    fails. Text is romanized first: Devanagari fed straight to Kokoro
-    appends an 'anus/enus' sound at the end of every utterance, while
-    the same sentence in Roman letters is clean (verified by
-    transcription)."""
+    """Kokoro-82M, voice hm_omega, lang="hi". Downloads model files when
+    missing instead of silently skipping; only skips if the download
+    genuinely fails. Devanagari text is fed DIRECTLY with lang="hi" —
+    A/B-tested clean (no "anus" artifact); the old romanization
+    workaround is gone. Speed comes from TTS_RATE (+1% -> 1.01)."""
+    global _KOKORO_MODEL
     try:
         from kokoro_onnx import Kokoro
     except ImportError:
@@ -289,9 +264,12 @@ def _tts_kokoro(text, out_path):
     if not model or not voices:
         return False
     try:
-        kokoro = Kokoro(model, voices)
-        samples, sr = kokoro.create(devanagari_to_roman(text),
-                                    voice=KOKORO_VOICE, speed=1.0)
+        if _KOKORO_MODEL is None:
+            _KOKORO_MODEL = Kokoro(model, voices)
+        samples, sr = _KOKORO_MODEL.create(
+            text, voice=KOKORO_VOICE, speed=_rate_float(), lang="hi")
+        if samples is None or len(samples) == 0:
+            raise RuntimeError("kokoro produced no audio")
         import soundfile as sf
         sf.write(out_path, samples, sr)
         return os.path.exists(out_path) and os.path.getsize(out_path) > 0
@@ -310,7 +288,8 @@ def _tts_google(text, out_path):
             "https://texttospeech.googleapis.com/v1/text:synthesize?key=" + key,
             json={"input": {"text": text},
                   "voice": {"languageCode": "hi-IN", "name": GOOGLE_TTS_VOICE},
-                  "audioConfig": {"audioEncoding": "MP3"}},
+                  "audioConfig": {"audioEncoding": "MP3",
+                                  "speakingRate": _rate_float()}},
             timeout=60)
         r.raise_for_status()
         import base64
@@ -319,6 +298,47 @@ def _tts_google(text, out_path):
         return True
     except Exception as e:  # noqa: BLE001
         print(f"[tts] Google TTS failed: {e}")
+        return False
+
+
+def _tts_azure(text, out_path):
+    """Azure Speech REST (free tier) — SSML, hi-IN-SwaraNeural first,
+    hi-IN-MadhurNeural if Swara fails (Rahasya Bharat pattern).
+    Returns False (skip gracefully) when AZURE_SPEECH_KEY is unset or
+    the call fails; never raises, so the chain falls through to
+    edge-tts. Region defaults to centralindia."""
+    key = os.environ.get("AZURE_SPEECH_KEY")
+    if not key:
+        return False
+    region = os.environ.get("AZURE_SPEECH_REGION", "centralindia")
+    try:
+        import requests
+        from xml.sax.saxutils import escape as xml_escape
+        for voice in (AZURE_TTS_VOICE, AZURE_TTS_FALLBACK_VOICE):
+            ssml = ("<speak version='1.0' xml:lang='hi-IN'>"
+                    f"<voice name='{voice}'>"
+                    f"<prosody rate='{TTS_RATE}' pitch='{TTS_PITCH}'>"
+                    f"{xml_escape(text)}</prosody></voice></speak>")
+            r = requests.post(
+                f"https://{region}.tts.speech.microsoft.com/"
+                "cognitiveservices/v1",
+                headers={"Ocp-Apim-Subscription-Key": key,
+                         "Content-Type": "application/ssml+xml",
+                         "X-Microsoft-OutputFormat":
+                             "audio-24khz-96kbitrate-mono-mp3"},
+                data=ssml.encode("utf-8"), timeout=120)
+            if r.status_code == 200 and r.content:
+                with open(out_path, "wb") as f:
+                    f.write(r.content)
+                return True
+            print(f"[tts] Azure {voice} failed: HTTP {r.status_code}")
+            if r.status_code in (401, 403):
+                # Bad key/region — the fallback voice will fail the
+                # same way; stop instead of burning a second call.
+                return False
+        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"[tts] Azure TTS failed: {e}")
         return False
 
 
@@ -352,15 +372,22 @@ def _tts_edge(text, out_path):
 def tts_sentence(text, out_path):
     """One sentence, first-success chain. Returns True if audio was made.
 
-    Google TTS (hi-IN-Neural2-B) handles Devanagari natively and is
-    PRIMARY whenever GOOGLE_TTS_API_KEY is set. Otherwise Kokoro
-    (romanized Hindi — never Devanagari-direct, see _tts_kokoro), then
-    edge-tts (Devanagari) as the last resort."""
-    spoken = convert_for_tts(text)
+    Chain (Rahasya Bharat order): Kokoro FIRST — lang="hi", Devanagari
+    direct, offline, no key — unless KOKORO_TTS=off. Then Google TTS
+    (hi-IN-Neural2-B) when GOOGLE_TTS_API_KEY is set, then Azure Speech
+    (hi-IN-SwaraNeural, MadhurNeural fallback) when AZURE_SPEECH_KEY is
+    set, then edge-tts.
+    _tts_normalize (Latin words -> Devanagari, digits -> Hindi words)
+    is applied before EVERY engine; captions keep the original text."""
+    spoken = _tts_normalize(text)
     chain = []
+    if os.environ.get("KOKORO_TTS", "on").lower() != "off":
+        chain.append(("Kokoro", _tts_kokoro))
     if os.environ.get("GOOGLE_TTS_API_KEY"):
         chain.append(("Google", _tts_google))
-    chain += [("Kokoro", _tts_kokoro), ("edge-tts", _tts_edge)]
+    if os.environ.get("AZURE_SPEECH_KEY"):
+        chain.append(("Azure", _tts_azure))
+    chain.append(("edge-tts", _tts_edge))
     for name, fn in chain:
         if fn(spoken, out_path):
             print(f"[tts] {name} OK for: {text[:40]}…")
@@ -368,19 +395,98 @@ def tts_sentence(text, out_path):
     return False
 
 
+def _silence_mp3(path, dur):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                    "-i", "anullsrc=r=44100:cl=mono", "-t", f"{dur:.3f}",
+                    "-c:a", "libmp3lame", "-q:a", "4", path],
+                   check=True, capture_output=True)
+
+
+def _mean_volume_db(path):
+    """ffmpeg volumedetect mean volume (dB); None if it cannot be read."""
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-v", "info", "-i", path, "-af", "volumedetect",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=30)
+        m = re.search(r"mean_volume:\s*(-?[\d.]+) dB", r.stderr or "")
+        return float(m.group(1)) if m else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _trim_sentence_audio(path):
+    """Auto-editor trim (Rahasya pattern): cut dead air at the edges of
+    a sentence clip and shrink long internal pauses (--margin 0.35s).
+    FAIL-SAFE: AUTOEDITOR_TRIM=off, tool missing, near-silent file,
+    trim shrinking the clip by >30%, or any error — the ORIGINAL file
+    is always used. Trimming happens before durations are probed, so
+    sentence timings and captions never drift."""
+    if os.environ.get("AUTOEDITOR_TRIM", "on").strip().lower() == "off":
+        return path
+    exe = shutil.which("auto-editor")
+    if not exe:
+        return path
+    vol = _mean_volume_db(path)
+    if vol is not None and vol < -45:
+        return path  # near-silent file — do not touch it
+    out = path.replace(".mp3", "_trim.mp3")
+    try:
+        r = subprocess.run([exe, path, "--margin", "0.35s", "--output", out],
+                           capture_output=True, timeout=180)
+        if r.returncode != 0 or not os.path.exists(out) \
+                or os.path.getsize(out) < 1000:
+            return path
+        d0, d1 = _audio_duration(path), _audio_duration(out)
+        if d0 <= 0 or d1 < 0.7 * d0 or d1 > d0 + 0.05:
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+            return path
+        print(f"[trim] {os.path.basename(path)} {d0:.2f}s -> {d1:.2f}s")
+        return out
+    except Exception as e:  # noqa: BLE001
+        print(f"[trim] auto-editor failed, keeping original audio: {e}")
+        return path
+
+
 def build_narration(script, workdir):
-    """Sentence-by-sentence TTS. Returns (audio_path or '', durations)."""
+    """Sentence-by-sentence TTS. Returns (audio_path or '', durations).
+
+    Each sentence clip is auto-editor-trimmed when the CLI is present
+    (fail-safe: original kept), and a SENTENCE_GAP silence is inserted
+    between sentences. The gap is folded into the preceding sentence's
+    duration so caption timings (built from durations) stay aligned
+    with the concatenated audio."""
     os.makedirs(workdir, exist_ok=True)
+    sents = sentences(script)
     parts, durations = [], []
-    for i, sent in enumerate(sentences(script)):
+    for i, sent in enumerate(sents):
         p = os.path.join(workdir, f"tts_{i:02d}.mp3")
         if tts_sentence(sent, p):
+            p = _trim_sentence_audio(p)
             parts.append(p)
             durations.append(_audio_duration(p))
         else:
             durations.append(0.0)
     if not parts:
         return "", durations
+    # 0.08s silence between sentence clips (skip if ffmpeg fails).
+    try:
+        gap_path = os.path.join(workdir, "gap.mp3")
+        _silence_mp3(gap_path, SENTENCE_GAP)
+        mixed = []
+        for j, p in enumerate(parts):
+            if j:
+                mixed.append(gap_path)
+            mixed.append(p)
+        ok_idx = [i for i, d in enumerate(durations) if d > 0]
+        for i in ok_idx[:-1]:
+            durations[i] += SENTENCE_GAP
+        parts = mixed
+    except Exception as e:  # noqa: BLE001
+        print(f"[video] sentence gap skipped ({e})")
     concat = os.path.join(workdir, "narration.mp3")
     with open(os.path.join(workdir, "tts_list.txt"), "w") as f:
         for p in parts:
@@ -449,8 +555,26 @@ def still_segment(image, duration, out_path):
     return out_path
 
 
+def _decode_bundle(b64_path, dest):
+    """Repo-bundled base64 track -> real audio file (no download).
+    (Binary audio cannot be pushed through the GitHub API, so tracks
+    live in the repo as .b64; checkout brings them along.)"""
+    import base64
+    with open(b64_path, encoding="utf-8") as f:
+        raw = base64.b64decode(f.read())
+    with open(dest, "wb") as f:
+        f.write(raw)
+    return dest
+
+
 def music_track(slot, assets_dir="assets"):
-    """Pick a track from assets/music.json for the slot; download if needed."""
+    """Pick a track from assets/music.json for the slot.
+
+    Per track, in order: (1) repo-BUNDLED base64 (.b64 next to the
+    track name — decoded, no download, no 429 risk), (2) a local audio
+    file already in assets/music/, (3) download from the track URL
+    with a browser-style UA. Music never blocks the build: "" when
+    nothing works."""
     path = os.path.join(assets_dir, "music.json")
     if not os.path.exists(path):
         return ""
@@ -459,24 +583,34 @@ def music_track(slot, assets_dir="assets"):
     tracks = data.get("slots", {}).get(slot) or data.get("tracks", [])
     if not tracks:
         return ""
-    track = tracks[0]
-    local = os.path.join(assets_dir, "music", os.path.basename(track.get("file", "track.mp3")))
-    if os.path.exists(local):
-        return local
-    url = track.get("url", "")
-    if not url:
-        return ""
-    # Try every track in the slot in order; Wikimedia Commons returns
-    # HTTP 403 to urllib's default "Python-urllib/..." User-Agent, so
-    # download with a browser-style UA. A failed track is skipped
-    # quietly — music must never spam the log or block the build.
+    music_dir = os.path.join(assets_dir, "music")
+    for t in tracks:
+        fname = os.path.basename(t.get("file", "") or "track.mp3")
+        dest = os.path.join(music_dir, fname)
+        bundle = dest + ".b64"
+        if os.path.exists(bundle):
+            try:
+                if not os.path.exists(dest):
+                    _decode_bundle(bundle, dest)
+                if os.path.getsize(dest) > 1024:
+                    print(f"[music] bundled: {t.get('title', fname)}")
+                    return dest
+                print(f"[music] bundled track too small: {fname}")
+            except Exception as e:  # noqa: BLE001
+                print(f"[music] bundle decode failed for {fname}: {e}")
+        if os.path.exists(dest) and os.path.getsize(dest) > 1024:
+            return dest
+    # Fallback only: download from the track URL. Wikimedia Commons
+    # returns HTTP 403 to urllib's default "Python-urllib/..."
+    # User-Agent, so download with a browser-style UA. A failed track
+    # is skipped quietly — music must never block the build.
     for t in tracks:
         u = t.get("url", "")
         if not u:
             continue
-        dest = os.path.join(assets_dir, "music",
+        dest = os.path.join(music_dir,
                             os.path.basename(t.get("file", "track.mp3")))
-        if os.path.exists(dest):
+        if os.path.exists(dest) and os.path.getsize(dest) > 1024:
             return dest
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -494,6 +628,23 @@ def music_track(slot, assets_dir="assets"):
                 os.remove(dest)
             continue
     return ""
+
+
+def _mix_filters(music_idx, has_narration, total):
+    """Voice + music filter chain, Rahasya style. amix normalize=0 is
+    REQUIRED — the default normalize=1 halves every input (the old
+    'music inaudible' bug). alimiter stops the summed mix clipping;
+    2s fade-in, 4s fade-out. Returns filter strings; the narration
+    branch ends in [aout], the music-only branch in [a_music]."""
+    fade_out = max(0.0, total - 4)
+    filt = [f"[{music_idx}:a]volume={MUSIC_VOLUME},"
+            f"afade=t=in:st=0:d=2,"
+            f"afade=t=out:st={fade_out:.1f}:d=4[a_music]"]
+    if has_narration:
+        filt.append("[1:a][a_music]amix=inputs=2:duration=first:"
+                    "dropout_transition=0:normalize=0[mixed]")
+        filt.append("[mixed]alimiter=limit=0.95[aout]")
+    return filt
 
 
 # --- main build ------------------------------------------------------------
@@ -574,13 +725,22 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
     subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_path,
                     "-c", "copy", silent], check=True, capture_output=True)
 
-    # Captions (word-timed; never block the build).
+    # Captions (word-timed karaoke ASS; SRT fallback; never block).
     timings = word_timings(script, narration or None, total, durations or None)
     srt_path = os.path.join(workdir, "captions.srt")
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(to_srt(timings))
     with open(os.path.join(workdir, "captions.json"), "w", encoding="utf-8") as f:
         json.dump(timings, f, ensure_ascii=False, indent=2)
+    ass_path = os.path.join(workdir, "captions.ass")
+    use_ass = False
+    try:
+        build_ass(timings, ass_path)
+        use_ass = os.path.getsize(ass_path) > 0
+        if use_ass:
+            print("[video] karaoke ASS captions ready")
+    except Exception as e:  # noqa: BLE001
+        print(f"[video] ASS captions failed ({e}) — SRT fallback")
 
     # Final mux: video + narration + music (0.25, fade-in 2s) + captions.
     cmd = ["ffmpeg", "-y", "-i", silent]
@@ -592,9 +752,8 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
     if music:
         cmd += ["-stream_loop", "-1", "-i", music]
         idx = 2 if narration else 1
-        filters.append(f"[{idx}:a]volume={MUSIC_VOLUME},afade=t=in:st=0:d=2[a_music]")
+        filters.extend(_mix_filters(idx, bool(narration), total))
         if narration:
-            filters.append("[1:a][a_music]amix=inputs=2:duration=first:dropout_transition=0[aout]")
             maps += ["-map", "[aout]"]
         else:
             maps += ["-map", "[a_music]"]
@@ -607,9 +766,15 @@ def make_video(script, hook, topic, slot, out_path, workdir="output/work"):
                    "-r", "30", "-c:a", "aac", "-shortest", out_path]
     # Try with captions; if the subtitles filter fails, rebuild without it.
     captioned = out_path.replace(".mp4", "_cap.mp4")
-    cap_cmd = ["ffmpeg", "-y", "-i", out_path, "-vf",
-               f"subtitles={srt_path}:force_style='FontName=Noto Sans Devanagari,FontSize=28,PrimaryColour=&HFFFFFF&,OutlineColour=&H000000&,BorderStyle=1,Outline=2'",
-               "-c:a", "copy", captioned]
+    if use_ass:
+        # ASS carries its own karaoke style — force_style would break it.
+        cap_cmd = ["ffmpeg", "-y", "-i", out_path, "-vf",
+                   f"subtitles={ass_path}",
+                   "-c:a", "copy", captioned]
+    else:
+        cap_cmd = ["ffmpeg", "-y", "-i", out_path, "-vf",
+                   f"subtitles={srt_path}:force_style='FontName=Noto Sans Devanagari,FontSize=28,PrimaryColour=&HFFFFFF&,OutlineColour=&H000000&,BorderStyle=1,Outline=2'",
+                   "-c:a", "copy", captioned]
     subprocess.run(cmd, check=True, capture_output=True)
     try:
         subprocess.run(cap_cmd, check=True, capture_output=True)

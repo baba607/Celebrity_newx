@@ -19,6 +19,11 @@ Script rules (non-negotiable):
 - Ends with a smart CTA: story-linked comment question + follow appeal.
 - Facts vs legend separated ("कहा जाता है..." for legend / unconfirmed).
   No invented dates, names or numbers — only what the news item says.
+- QC: every AI draft is scored by a DIFFERENT provider than its
+  generator (qc_draft); on QC failure it is regenerated once with the
+  next provider and the best draft is kept. With fewer than two
+  provider keys QC is skipped and the draft is kept as-is. The
+  deterministic fallback never needs a key.
 """
 import json
 import os
@@ -161,6 +166,155 @@ def _try_groq(prompt):
         except Exception as e:  # noqa: BLE001
             print(f"[gen] Groq {model} failed: {e}", file=sys.stderr)
     return None
+
+
+# --- script QC by a DIFFERENT provider than the generator -------------
+# Rahasya Bharat pattern: QC never grades its own work — the scorer is
+# always the first available provider in chain order that did NOT write
+# the draft. With only one provider key (or none) QC is skipped and the
+# draft is kept; the deterministic fallback never touches QC at all.
+_PROVIDER_FUNCS = (("openrouter", _try_openrouter),
+                   ("nvidia", _try_nvidia),
+                   ("cloudflare", _try_cloudflare),
+                   ("groq", _try_groq))
+
+_PROVIDER_KEYS = {
+    "openrouter": ("OPENROUTER_API_KEY",),
+    "nvidia": ("NVIDIA_API_KEY",),
+    "cloudflare": ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"),
+    "groq": ("GROQ_API_KEY",),
+}
+
+
+def _provider_has_key(name):
+    return all(os.environ.get(k) for k in _PROVIDER_KEYS[name])
+
+
+def _qc_local_checks(script, hook, news_item):
+    """Offline QC checks (no key needed): length 600-1250 chars, hook
+    quality via score_hook, and the news item's own facts surviving
+    into the script — its published date/source and any number in its
+    headline. Returns a list of issue strings (empty = all pass)."""
+    issues = []
+    n = len((script or "").strip())
+    if not (600 <= n <= 1250):
+        issues.append(f"length {n} outside 600-1250")
+    first = (script or "").strip().splitlines()[0] if (script or "").strip() else ""
+    verdict = score_hook(hook or first)
+    if not verdict["pass"]:
+        issues.append(f"hook verdict {verdict['verdict']} < 55")
+    date = hindi_date(news_item.get("published_at", ""))
+    source = (news_item.get("source", "") or "").strip()
+    if date and date not in script and source not in script:
+        issues.append("news date/source missing from script")
+    for num in re.findall(r"\d[\d,]*",
+                          clean_title(news_item.get("title", ""))):
+        if num not in script:
+            issues.append(f"number {num} from headline missing in script")
+    return issues
+
+
+def qc_draft(script, hook, news_item, generator):
+    """Score a generated script with a DIFFERENT provider than the one
+    that wrote it. Checks: factual names/dates present (against the
+    news item — no invented dates/names/numbers), hook quality, and
+    length 600-1250 chars. Returns a verdict dict, or None when no
+    second provider key exists (QC skipped gracefully, draft kept)."""
+    gen = (generator or "").lower()
+    facts = (f"Title: {clean_title(news_item.get('title', ''))}\n"
+             f"Source: {news_item.get('source', '')}\n"
+             f"Published: {hindi_date(news_item.get('published_at', ''))}\n"
+             f"Description: {news_item.get('description', '') or ''}")
+    prompt = f"""You are a strict Hindi video-script reviewer. Below is a draft narration (60-90 sec Short) and the news item it must be based on. Check: (1) every name/date/number in the script appears in the news item — flag ANY invented date, name or number; (2) the factual names/dates from the news item are present; (3) the hook stops a scroller in 3 seconds; (4) length 600-1250 characters; (5) the story is complete, not cut off mid-way.
+
+News item:
+{facts}
+
+Hook: {hook}
+Script: {script}
+
+Return ONLY one JSON object: {{"score": 1-10, "complete": true/false, "facts_ok": true/false, "issues": ["short issue strings"]}}"""
+    for name, fn in _PROVIDER_FUNCS:
+        if name == gen or not _provider_has_key(name):
+            continue
+        try:
+            raw = fn(prompt)
+        except Exception as e:  # noqa: BLE001
+            print(f"[gen] QC {name} failed: {e}", file=sys.stderr)
+            continue
+        if not isinstance(raw, dict):
+            continue
+        try:
+            score = int(raw.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0
+        issues = [str(i)[:120] for i in (raw.get("issues") or [])][:5]
+        issues += _qc_local_checks(script, hook, news_item)
+        verdict = {"by": name, "generator": gen,
+                   "score": max(0, min(10, score)),
+                   "complete": bool(raw.get("complete")),
+                   "facts_ok": bool(raw.get("facts_ok", True)),
+                   "issues": issues[:8]}
+        verdict["pass"] = (verdict["score"] >= 6 and verdict["complete"]
+                           and verdict["facts_ok"] and not issues)
+        print(f"[gen] QC by {name}: score {verdict['score']}/10 "
+              f"pass={verdict['pass']} issues={verdict['issues']}",
+              file=sys.stderr)
+        return verdict
+    print(f"[gen] QC skipped: no second provider key set "
+          f"(generator was {gen or 'none'})", file=sys.stderr)
+    return None
+
+
+def _generate_with_qc(draft, news_item, prompt, generator):
+    """QC the winning draft with a different provider. On QC failure,
+    regenerate ONCE with the next provider in the chain; keep the best
+    draft (higher QC score wins) and log both verdicts. QC skipped
+    (None) keeps the draft as-is."""
+    qc = qc_draft(draft["script"], draft.get("hook", ""), news_item,
+                  generator)
+    if qc is not None:
+        draft["qc"] = qc
+    if qc is None or qc["pass"]:
+        return draft
+    print(f"[gen] QC failed for {generator} draft "
+          f"(score {qc['score']}/10) — regenerating once with the next "
+          f"provider", file=sys.stderr)
+    names = [n for n, _ in _PROVIDER_FUNCS]
+    gen = generator.lower()
+    start = names.index(gen) + 1 if gen in names else 0
+    ordered = _PROVIDER_FUNCS[start:] + _PROVIDER_FUNCS[:start]
+    for name, fn in ordered:
+        if name == gen:
+            continue
+        try:
+            out = fn(prompt)
+        except Exception as e:  # noqa: BLE001
+            print(f"[gen] regen {name} failed: {e}", file=sys.stderr)
+            continue
+        if not (out and out.get("script")):
+            continue
+        ok, why = qc_script(out["script"])
+        if not ok:
+            print(f"[gen] regen {name} script rejected by QC: {why}",
+                  file=sys.stderr)
+            continue
+        out["source"] = name
+        qc2 = qc_draft(out["script"], out.get("hook", ""), news_item, name)
+        if qc2 is not None:
+            out["qc"] = qc2
+        if qc2 is None or qc2["score"] >= qc["score"]:
+            print(f"[gen] keeping regenerated {name} draft "
+                  f"(QC {qc2['score'] if qc2 else 'skipped'}/10 vs "
+                  f"original {qc['score']}/10)", file=sys.stderr)
+            return out
+        print(f"[gen] regenerated {name} draft scored worse "
+              f"({qc2['score']}/10 vs {qc['score']}/10) — keeping "
+              f"original {generator} draft", file=sys.stderr)
+        return draft
+    print("[gen] no replacement draft from the next provider — keeping "
+          f"original {generator} draft", file=sys.stderr)
+    return draft
 
 
 # Generic filler that must NEVER appear in a deterministic script.
@@ -332,7 +486,7 @@ def generate_script(news_item, topic):
                 ok, why = qc_script(out["script"])
                 if ok:
                     out["source"] = name.lower()
-                    return out
+                    return _generate_with_qc(out, news_item, prompt, name)
                 print(f"[gen] {name} script rejected by QC: {why}", file=sys.stderr)
         print(f"[gen] round {round_no} failed for all providers", file=sys.stderr)
     print("[gen] all AI providers failed — deterministic news fallback",
