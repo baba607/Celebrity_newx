@@ -237,9 +237,78 @@ def run_slot(slot, dry_run):
     bank = load_json("topics.json", {"topics": []})
     topic = pick_topic(bank, state, slot, remote=remote)
     if not topic:
-        print(f"ERROR: no ready script for slot {slot} — run script-drafts "
-              "first; never post filler", file=sys.stderr)
-        raise SystemExit(1)
+        # No news video possible for this slot — fall back to an
+        # EVERGREEN records video (Agent 6) instead of failing the
+        # slot or padding filler. Never blocks on its own failure:
+        # if the evergreen agent also fails, exit 1 honestly.
+        print(f"[run] no news video possible — evergreen record video",
+              file=sys.stderr)
+        ev = subprocess.run([sys.executable, "-m",
+                             "scripts.agents.evergreen_agent",
+                             "--state", "state.json",
+                             "--out", "output/evergreen.json",
+                             "--history", "output/evergreen_history.json"])
+        if ev.returncode != 0 or not os.path.exists("output/evergreen.json"):
+            print("ERROR: no ready script for slot "
+                  f"{slot} and evergreen fallback failed — run "
+                  "script-drafts first; never post filler",
+                  file=sys.stderr)
+            raise SystemExit(1)
+        ev_data = load_json("output/evergreen.json", {})
+        print(f"[run] no news video possible — evergreen record video: "
+              f"{ev_data.get('record_id')}")
+        with open("output/evergreen_script.txt", "w",
+                  encoding="utf-8") as f:
+            f.write(ev_data["script"])
+        topic = {"id": ev_data["record_id"],
+                 "script": ev_data["script"],
+                 "hook": ev_data.get("hook", ""),
+                 "topic": ev_data.get("category", "records"),
+                 "evergreen": True}
+        video = f"output/video_{slot.replace(':', '')}.mp4"
+        subprocess.run([sys.executable, "scripts/make_video.py", "--script",
+                        "output/evergreen_script.txt", "--topic",
+                        topic["topic"], "--slot", slot, "--out", video],
+                       check=True)
+        meta = generate_meta(topic["script"], topic.get("hook", ""),
+                             topic.get("topic", topic.get("id", "")), slot)
+        save_json("output/meta.json", meta)
+        entry = add_to_vault(video, topic["id"], slot, meta,
+                             fingerprint=script_fingerprint(
+                                 topic.get("script", "")),
+                             remote=remote)
+        results, failed = publish_all(video, meta, dry_run)
+        if dry_run:
+            print(f"[run] DRY-RUN OK slot {slot} evergreen "
+                  f"{topic['id']}: {results} (vault entry kept, nothing "
+                  "recorded as posted)")
+            return 0
+        for platform, val in results.items():
+            if isinstance(val, str) and val != "dry-run" and not str(val).startswith("FAILED"):
+                mark_published(entry, platform, remote=remote)
+        if not failed:
+            remove_entry(entry, remote=remote)
+            ids = {p: v for p, v in results.items()
+                   if isinstance(v, str) and v != "dry-run" and not v.startswith("FAILED")}
+            post_first_comments(ids)
+        record(state, topic, slot, meta, results, failed)
+        try:
+            subprocess.run([sys.executable, "-m",
+                            "scripts.agents.insights_agent",
+                            "--state", "state.json",
+                            "--insights", "output/insights.json",
+                            "--config", "config/topics.yaml"],
+                           check=False)
+        except Exception as e:  # noqa: BLE001
+            print(f"[run] WARNING: insights agent failed: {e}",
+                  file=sys.stderr)
+        if failed:
+            record_failed_attempt(entry, remote=remote)
+            print(f"[run] FAILED required platforms: {failed} — recorded "
+                  "in state.json", file=sys.stderr)
+            return 1
+        print(f"[run] OK slot {slot} evergreen {topic['id']}: {results}")
+        return 0
 
     video = f"output/video_{slot.replace(':', '')}.mp4"
     subprocess.run([sys.executable, "scripts/make_video.py", "--drafts",

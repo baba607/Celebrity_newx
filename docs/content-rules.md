@@ -103,3 +103,39 @@ python3 -m scripts.agents.pipeline       --news output/news.json --out output/pi
 `config/topics.yaml` mein `buckets:` + `bucket_weights:` dekho.
 Insights agent weights ko engagement se adjust karta hai — kabhi zero
 nahi karta, kabhi ek run mein ±2 se zyada nahi badalta.
+
+## 6. Evergreen-records fallback — jab koi khabar na bane
+
+**Rule (पक्का):** agar kisi slot mein koi verified/factual news story
+pass nahi karti, to slot khaali nahi chhodega aur filler/padding bhi
+nahi banega — **evergreen records video** banega.
+
+- **Bank:** `data/records.json` — kam se kam 30 verified records.
+  Har record mein id, category (world / indian / asian / olympic /
+  football / hockey / cricket), Hindi title, who, what (exact numbers),
+  when, where, source aur 2–3 line Hindi explanation hai. Sirf wahi
+  record bank mein hai jo ek real source (ICC, Olympics.com, FIFA,
+  Guinness, ESPNcricinfo...) se verify hua ho — number, saal ya naam
+  invent nahi karte. Verify na ho sake to record bank mein daalte hi
+  nahi.
+- **Smart agent (Agent 6):** `scripts/agents/evergreen_agent.py`
+  - Kabhi ek hi record 30 din ke andar dobara nahi chunega
+    (`output/evergreen_history.json` + `state.json` dono check karta
+    hai).
+  - Category rotate karta hai — ek hi category do slots lagatar nahi.
+  - Slot ka trending bucket match kare to us category ko preference
+    deta hai (jaise cricket_records bucket → cricket record).
+  - Script sirf us record ke verified facts se banta hai —
+    kya/kyu/kab/kahan/kisne, numbers ke saath — 600–1250 characters.
+  - Bank khaali ho ya saare records 30 din mein use ho chuke hon to
+    clear error deta hai, fake script kabhi nahi banata.
+- **Wiring:** `scripts/run.py` mein — agar news pipeline zero usable
+  drafts deta hai to evergreen agent chalega aur uski script se video
+  banega, log mein `[run] no news video possible — evergreen record
+  video: <id>` aayega. `scripts/agents/pipeline.py` mein ye fallback
+  step document hai (`evergreen_fallback` field) — pipeline khud koi
+  news story invent karke slot nahi bharta.
+
+```bash
+python3 -m scripts.agents.evergreen_agent --state state.json --out output/evergreen.json
+```

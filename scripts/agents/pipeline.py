@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Pipeline orchestrator — agents 1 -> 2 -> 3.
+"""Pipeline orchestrator — agents 1 -> 2 -> 3, with agent 6 fallback.
 
   trend_agent    (what's trending today)
     -> research_agent (facts for each trend, never invented)
     -> verify_agent   (verify + per-video SEO)
+    -> evergreen_agent (ONLY if no news story was selected:
+                        verified records video from data/records.json)
 
 Writes:
   output/pipeline.json        — trend list, enriched stories, verified+SEO
@@ -54,6 +56,22 @@ def run_pipeline(news_path, config_path="config/topics.yaml", limit=6,
     verified, selected, summary = verify_and_seo(stories, config_path, limit=3)
     print(f"[pipeline] agent 3 (verify+seo): {summary['verified']} verified, "
           f"{summary['developing']} developing, {len(selected)} selected")
+    # Agent 6 — evergreen fallback (documented step, NOT executed here):
+    # if `selected` is empty, the slot must NOT stay empty. run.py then
+    # calls scripts/agents/evergreen_agent.py, which picks one verified
+    # record from data/records.json (never repeated within 30 days,
+    # category rotated) and builds its script. The pipeline never
+    # invents a news story to fill the slot.
+    fallback = None
+    if not selected:
+        fallback = {
+            "agent": "evergreen_agent",
+            "reason": "no news story passed verification — "
+                      "run scripts/agents/evergreen_agent.py",
+            "bank": "data/records.json",
+        }
+        print("[pipeline] agent 6 (evergreen fallback): no news selected — "
+              "evergreen record video will be used")
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "trends": trends,
@@ -61,6 +79,7 @@ def run_pipeline(news_path, config_path="config/topics.yaml", limit=6,
         "verified": verified,
         "selected": selected,
         "summary": summary,
+        "evergreen_fallback": fallback,
     }
 
 
