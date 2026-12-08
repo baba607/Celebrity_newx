@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from hindi_numbers import number_to_hindi_words, convert_for_tts  # noqa: E402
 from gen_scripts import score_hook, qc_script, deterministic_script  # noqa: E402
+from verify_news import (normalize_title, source_tier, verify_items,  # noqa: E402
+                         select_top, load_verification_config)
 from gen_meta import deterministic_meta, validate_meta  # noqa: E402
 from word_captions import word_timings, sentence_timings  # noqa: E402
 
@@ -144,6 +146,125 @@ class TestDryRunBookkeeping(unittest.TestCase):
         self.assertTrue(self.run_mod.retry_vault(state, dry_run=False))
         self.assertEqual(pending_entries(), [])
         self.assertEqual(len(state["posts"]), 1)
+
+
+class TestVerifyNews(unittest.TestCase):
+    """Balanced verification: verify first, never block all videos alone."""
+
+    def setUp(self):
+        from datetime import datetime, timedelta, timezone
+        self.now = datetime(2026, 12, 8, 4, 0, tzinfo=timezone.utc)
+        self.cfg = load_verification_config(os.path.join(ROOT, "config", "topics.yaml"))
+
+    def _item(self, title, source, hours_ago=1, topic="bollywood",
+              evidence=False, url="https://example.com/a"):
+        from datetime import timedelta
+        pub = (self.now - timedelta(hours=hours_ago)).isoformat()
+        d = {"title": title, "source": source, "url": url,
+             "published_at": pub, "topic": topic, "origin": "indian"}
+        if evidence:
+            d["has_original_statement"] = True
+        return d
+
+    def test_dedup_merges_same_story(self):
+        items = [
+            self._item("IPL में बड़ा उलटफेर - Amar Ujala", "Amar Ujala",
+                       url="https://example.com/a1"),
+            self._item("IPL में बड़ा उलटफेर | ABP News", "ABP News",
+                       url="https://example.com/a2"),
+        ]
+        self.assertEqual(normalize_title(items[0]["title"]),
+                         normalize_title(items[1]["title"]))
+        verified, summary = verify_items(items, self.cfg, self.now)
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(summary["duplicates_removed"], 1)
+        self.assertEqual(verified[0]["confirmation_count"], 2)
+        self.assertEqual(len(verified[0]["evidence_urls"]), 2)
+
+    def test_sensitive_unverified_is_rejected_and_not_selected(self):
+        items = [self._item("बॉलीवुड स्टार की मौत, फैंस शॉक में",
+                            "Instagram viral post", topic="celebrity")]
+        verified, _ = verify_items(items, self.cfg, self.now)
+        self.assertEqual(verified[0]["status"], "REJECTED")
+        self.assertTrue(verified[0]["sensitive"])
+        self.assertFalse(verified[0]["usable"])
+        self.assertEqual(select_top(verified), [])
+
+    def test_sensitive_developing_is_held_not_auto_published(self):
+        items = [self._item("बॉलीवुड स्टार की मौत से फैंस शॉक में",
+                            "ABP News", topic="celebrity")]
+        verified, _ = verify_items(items, self.cfg, self.now)
+        self.assertEqual(verified[0]["status"], "DEVELOPING")
+        self.assertTrue(verified[0]["held_for_review"])
+        self.assertFalse(verified[0]["usable"])
+        self.assertEqual(select_top(verified), [])
+
+    def test_verified_multi_source_scores_higher_than_social_only(self):
+        good = [
+            self._item("शाहरुख की नई फिल्म का टीज़र रिलीज़",
+                       "Times of India", evidence=True,
+                       url="https://example.com/b1"),
+            self._item("शाहरुख की नई फिल्म का टीज़र रिलीज़",
+                       "NDTV", url="https://example.com/b2"),
+        ]
+        weak = [self._item("शाहरुख की नई फिल्म का टीज़र रिलीज़",
+                           "Instagram viral post",
+                           url="https://example.com/b3")]
+        g, _ = verify_items(good, self.cfg, self.now)
+        w, _ = verify_items(weak, self.cfg, self.now)
+        self.assertEqual(g[0]["status"], "VERIFIED")
+        self.assertEqual(w[0]["status"], "UNVERIFIED")
+        self.assertGreater(g[0]["score"], w[0]["score"])
+
+    def test_top3_never_includes_rejected(self):
+        items = [
+            self._item("फिल्म A का ट्रेलर रिलीज़", "Times of India",
+                       evidence=True, url="https://example.com/c1"),
+            self._item("फिल्म B का ट्रेलर रिलीज़", "NDTV",
+                       evidence=True, url="https://example.com/c2"),
+            self._item("फिल्म C का ट्रेलर रिलीज़", "News18",
+                       evidence=True, url="https://example.com/c3"),
+            self._item("बॉलीवुड स्टार की मौत, फैंस शॉक में",
+                       "Instagram viral post", topic="celebrity",
+                       url="https://example.com/c4"),
+        ]
+        verified, _ = verify_items(items, self.cfg, self.now)
+        selected = select_top(verified, limit=3)
+        self.assertEqual(len(selected), 3)
+        self.assertTrue(all(s["status"] != "REJECTED" for s in selected))
+        self.assertTrue(all(s["usable"] for s in selected))
+
+    def test_selects_fewer_than_3_when_only_2_pass(self):
+        items = [
+            self._item("फिल्म A का ट्रेलर रिलीज़", "Times of India",
+                       evidence=True, url="https://example.com/d1"),
+            self._item("फिल्म B का ट्रेलर रिलीज़", "NDTV",
+                       evidence=True, url="https://example.com/d2"),
+            self._item("कुछ वायरल दावा", "Instagram viral post",
+                       url="https://example.com/d3"),
+            self._item("एक और वायरल दावा", "Telegram forward",
+                       url="https://example.com/d4"),
+        ]
+        verified, _ = verify_items(items, self.cfg, self.now)
+        selected = select_top(verified, limit=3)
+        # 2 usable videos, never padded with UNVERIFIED stories.
+        self.assertEqual(len(selected), 2)
+        self.assertTrue(all(s["status"] in ("VERIFIED", "DEVELOPING")
+                            for s in selected))
+
+    def test_developing_script_marks_unconfirmed(self):
+        item = self._item("फिल्म A का ट्रेलर रिलीज़", "ABP News")
+        item["verification_status"] = "DEVELOPING"
+        out = deterministic_script(item, "bollywood")
+        self.assertIn("कहा जाता है", out["script"])
+        self.assertIn("पूरी पुष्टि अभी बाकी", out["script"])
+
+    def test_source_tiers(self):
+        trusted = self.cfg["trusted_sources"]
+        self.assertEqual(source_tier("Times of India", trusted), "trusted")
+        self.assertEqual(source_tier("ABP News", trusted), "medium")
+        self.assertEqual(source_tier("Instagram viral post", trusted), "low")
+        self.assertEqual(source_tier("Google News", trusted), "low")
 
 
 class TestRepoHygiene(unittest.TestCase):

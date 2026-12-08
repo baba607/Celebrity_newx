@@ -164,9 +164,16 @@ def _try_groq(prompt):
 
 
 def deterministic_script(news_item, topic):
-    """Fallback built ONLY from the fetched news item — nothing invented."""
+    """Fallback built ONLY from the fetched news item — nothing invented.
+
+    DEVELOPING stories (not fully confirmed) are framed with
+    "कहा जाता है..." and an explicit not-yet-confirmed line, never
+    presented as confirmed fact.
+    """
     title = news_item.get("title", "").strip()
     source = news_item.get("source", "खबर")
+    developing = news_item.get("verification_status") == "DEVELOPING" or \
+        news_item.get("status") == "DEVELOPING"
     # Hook = first clause of the headline, shortened to a stopper line.
     # No facts are added or changed — only the headline is trimmed.
     hook = re.split(r"\s[-–—:]\s", title)[0].strip()
@@ -174,9 +181,14 @@ def deterministic_script(news_item, topic):
     if len(hook) > 55:
         hook = hook[:55].rsplit(" ", 1)[0].strip()
     hook = hook + "..." if not hook.endswith(("...", "?", "।")) else hook
+    developing_note = (
+        "कहा जाता है कि इस खबर की पूरी पुष्टि अभी बाकी है, इसलिए इसे "
+        "पक्की खबर नहीं, बल्कि चर्चा में चल रही खबर के तौर पर देखिए। "
+    ) if developing else ""
     body = (
         f"{title} {source} की खबर के मुताबिक, यह खबर अभी सबसे ज़्यादा "
-        "चर्चा में है। इस खबर से जुड़ी हर नई जानकारी पर हमारी नज़र बनी हुई है, "
+        "चर्चा में है। " + developing_note +
+        "इस खबर से जुड़ी हर नई जानकारी पर हमारी नज़र बनी हुई है, "
         "और जैसे ही कोई नया अपडेट आता है, हम आप तक सबसे पहले पहुँचाएँगे। "
         "इस खबर को लेकर सोशल मीडिया पर भी लोगों की अलग-अलग राय देखने को मिल रही है। "
         "कुछ लोग इसे बड़ी खबर बता रहे हैं, तो कुछ का कहना है कि पूरी सच्चाई "
@@ -201,6 +213,11 @@ def generate_script(news_item, topic):
     """AI chain (2 rounds), then deterministic news fallback. Returns dict."""
     prompt = SCRIPT_PROMPT.format(news=json.dumps(news_item, ensure_ascii=False),
                                   topic=topic)
+    if news_item.get("verification_status") == "DEVELOPING" or \
+            news_item.get("status") == "DEVELOPING":
+        prompt += ("\nThis story is DEVELOPING (not fully confirmed): "
+                   "frame unconfirmed claims with \"कहा जाता है...\" and "
+                   "never present them as confirmed fact.")
     for round_no in (1, 2):
         for name, fn in (("OpenRouter", _try_openrouter),
                          ("NVIDIA", _try_nvidia),
@@ -225,19 +242,56 @@ def generate_script(news_item, topic):
     return out
 
 
+def load_usable_items(news_path, verified_path):
+    """Prefer the verified file; fall back to raw news.json if absent.
+
+    From a verified file only VERIFIED / usable DEVELOPING stories are
+    used — REJECTED / UNVERIFIED / held sensitive stories are skipped.
+    Returns (items, source_label).
+    """
+    if verified_path and os.path.exists(verified_path):
+        with open(verified_path, encoding="utf-8") as f:
+            data = json.load(f)
+        selected = data.get("selected") or []
+        if selected:
+            items = []
+            for v in selected:
+                item = dict(v)
+                item["verification_status"] = v.get("status", "")
+                items.append(item)
+            return items, "verified_news.json"
+        # No "selected" list: filter the full verified items instead.
+        usable = [v for v in data.get("items", []) if v.get("usable")]
+        if usable:
+            items = []
+            for v in usable:
+                item = dict(v)
+                item["verification_status"] = v.get("status", "")
+                items.append(item)
+            return items, "verified_news.json"
+        print("WARNING: verified file has no usable stories — "
+              "no video will be made from unverified news", file=sys.stderr)
+        return [], "verified_news.json"
+    with open(news_path, encoding="utf-8") as f:
+        news = json.load(f)
+    return news.get("items", []), "news.json (unverified fallback)"
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--news", default="output/news.json")
+    ap.add_argument("--verified", default="output/verified_news.json")
     ap.add_argument("--topics", default="topics.json")
     ap.add_argument("--out", default="output/drafts.json")
     ap.add_argument("--slot", default="06:00")
     a = ap.parse_args()
-    with open(a.news, encoding="utf-8") as f:
-        news = json.load(f)
-    items = news.get("items", [])
+    items, src_label = load_usable_items(a.news, a.verified)
+    print(f"[gen] using {len(items)} usable items from {src_label}")
     if not items:
-        print("ERROR: no news items — run fetch_news.py first", file=sys.stderr)
+        print("ERROR: no usable (verified/developing) news items — "
+              "run fetch_news.py + verify_news.py first; never use "
+              "unverified news to fill the quota", file=sys.stderr)
         raise SystemExit(1)
     with open(a.topics, encoding="utf-8") as f:
         bank = json.load(f)
@@ -249,6 +303,8 @@ def main():
         out["slot"] = a.slot
         out["news_url"] = item.get("url", "")
         out["news_source"] = item.get("source", "")
+        out["verification_status"] = item.get(
+            "verification_status", item.get("status", ""))
         drafts.append(out)
         print(f"[{topic}] hook verdict "
               f"{score_hook(out['hook'])['verdict']} source={out.get('source')}")

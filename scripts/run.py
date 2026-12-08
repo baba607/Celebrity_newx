@@ -119,12 +119,25 @@ def run_slot(slot, dry_run):
     if retry_vault(state, dry_run):
         return 0
 
-    # Fresh news -> scripts for this slot.
+    # Fresh news -> verify (balanced: never blocks all videos on its
+    # own) -> scripts for this slot.
     subprocess.run([sys.executable, "scripts/fetch_news.py", "--config",
                     "config/topics.yaml", "--out", "output/news.json",
                     "--run", slot], check=True)
+    verify = subprocess.run([sys.executable, "scripts/verify_news.py",
+                             "--news", "output/news.json",
+                             "--out", "output/verified_news.json",
+                             "--report-json", "output/report.json",
+                             "--report-md", "output/report.md",
+                             "--config", "config/topics.yaml"])
+    if verify.returncode != 0:
+        # Verification failed (not "no usable story"): fall back to raw
+        # news so one broken step does not kill the whole slot.
+        print("[run] WARNING: verify_news.py failed — falling back to "
+              "raw news.json for this slot", file=sys.stderr)
     subprocess.run([sys.executable, "scripts/gen_scripts.py", "--news",
-                    "output/news.json", "--topics", "topics.json",
+                    "output/news.json", "--verified",
+                    "output/verified_news.json", "--topics", "topics.json",
                     "--out", "output/drafts.json", "--slot", slot], check=True)
     bank = load_json("topics.json", {"topics": []})
     topic = pick_topic(bank, state, slot)

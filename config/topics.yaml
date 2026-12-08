@@ -16,6 +16,51 @@ fallback_max_age_hours: 24
 # Max items per video.
 max_items: 6
 
+# News verification (scripts/verify_news.py) — BALANCED rule.
+# Verify first, but verification alone must never block all videos:
+# VERIFIED first, then DEVELOPING (scripted with "कहा जाता है..."),
+# 1-2 videos are fine if only that many pass, never pad with
+# UNVERIFIED / REJECTED. Sensitive topics (death, divorce, affair,
+# arrest, serious illness, legal allegation) are HARD-GATED: only
+# VERIFIED may be used; DEVELOPING sensitive stories are held.
+# Trending is popularity only, never proof of truth.
+verification:
+  # Source trust tiers. Anything not listed here is "medium" (other
+  # established news sites); unknown / social-only / aggregator with
+  # no named publisher is "low". Google News items use their `source`.
+  trusted_sources:
+    - Variety
+    - Hollywood Reporter
+    - Deadline
+    - People
+    - Hindustan Times
+    - Indian Express
+    - BBC Hindi
+    - Times of India
+    - NDTV
+    - News18
+    - ANI
+    - PTI
+  # Scoring weights (0-100 total).
+  weights:
+    verification: 35   # corroboration + source tier + original evidence
+    trending: 25       # duplicate count across independent sources
+    freshness: 15      # hours since published_at
+    audience: 15       # topic weight for this channel's audience
+    video: 10          # headline length / video potential
+  topic_weights:
+    bollywood: 15
+    celebrity: 14
+    cricket: 13
+    tollywood: 12
+    hollywood: 12
+    wwe: 8
+  # Status thresholds.
+  verified_min_score: 70
+  developing_min_score: 50
+  max_age_hours: 24    # older than this = REJECTED
+  sensitive_gate: true # only VERIFIED sensitive stories may be used
+
 # WWE: only occasionally — at most 1 item, only in the 11:00 IST run,
 # and only if published in the last 24 hours. (No Indian wrestlers in WWE,
 # so it is not a daily topic.)
