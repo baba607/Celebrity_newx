@@ -29,6 +29,20 @@
       },
       "fingerprint": "31e397251bb5f097",
       "failed_required": []
+    },
+    {
+      "topic_id": "cricket-1500-02",
+      "slot": "15:00",
+      "title": "cricket | 213,0,7,.1 — लिए ऑस्ट्रेलिया ने ये कैसे | Celebrity_newx",
+      "status": {
+        "youtube": "HCkRyitr_JY",
+        "facebook": "1841852293754049",
+        "instagram": "18201752833357339",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "beb45309c4226ab8",
+      "failed_required": []
     }
   ]
 }
