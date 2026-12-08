@@ -1,0 +1,55 @@
+# Celebrity_newx — retry Instagram only, for a video already posted
+# to YouTube / Facebook (e.g. live run #4, where media_publish failed
+# with 400). Manual dispatch only. It downloads the video artifact from
+# the given run and publishes ONLY to Instagram — YouTube and Facebook
+# are never re-posted by this workflow.
+name: Instagram retry
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Source run ID to download the video artifact from"
+        required: false
+        default: "47967888732"
+        type: string
+      artifact_name:
+        description: "Artifact name in that run"
+        required: false
+        default: "news-video-1100-4"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ig-retry:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+      - name: Download video artifact from source run
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          name: ${{ inputs.artifact_name }}
+          path: output/
+      - name: Publish to Instagram only
+        run: |
+          VIDEO=$(find output -name 'video_*.mp4' | head -n 1)
+          META=$(find output -name 'meta.json' | head -n 1)
+          if [ -z "$VIDEO" ]; then echo "ERROR: no video_*.mp4 in artifact" >&2; find output -type f; exit 1; fi
+          if [ -z "$META" ]; then echo "ERROR: no meta.json in artifact" >&2; find output -type f; exit 1; fi
+          echo "Video: $VIDEO"
+          echo "Meta: $META"
+          python3 scripts/publish_ig.py --video "$VIDEO" --meta "$META"
