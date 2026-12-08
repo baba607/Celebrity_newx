@@ -160,6 +160,30 @@ def bing_search_urls(query, limit=3, timeout=15):
     return out
 
 
+def _query_variants(title):
+    """Search-query variants for a (possibly RSS-truncated) headline.
+
+    RSS truncates long titles mid-word ("...पर भ..."), and the dangling
+    fragment poisons the search — Bing returns zero URLs for it.
+    So try shorter, cleaner variants in order until one yields URLs:
+      (a) full title (trailing " - Source" stripped),
+      (b) the part before the first ":" / "—" / ";" (the main clause),
+      (c) the first 8 words.
+    Verified live: (b)/(c) "थिएटर में फैंस के सामने रो पड़ीं श्रद्धा
+    कपूर" finds the Patrika article; the full truncated title finds
+    nothing. Cutting at "..." alone does NOT work — the "भ" fragment
+    survives — so it is deliberately not a variant."""
+    base = re.sub(r"\s+[-–—]\s+[^-–—]{2,40}$", "",
+                  (title or "").strip())
+    variants = []
+    for v in (base,
+              re.split(r"[:—;]", base, maxsplit=1)[0].strip(),
+              " ".join(base.split()[:8])):
+        if v and v not in variants:
+            variants.append(v)
+    return variants
+
+
 def resolve_body(item, timeout=15, max_chars=3000, bing_fallback=True):
     """Find the full story for one news item. Tries, in order:
     the item's own URL, the other sources carrying the same story
@@ -176,13 +200,14 @@ def resolve_body(item, timeout=15, max_chars=3000, bing_fallback=True):
     text, used = fetch_first(urls, timeout=timeout, max_chars=max_chars)
     tried = list(urls)
     if not text and bing_fallback:
-        title = re.sub(r"\s+[-–—]\s+[^-–—]{2,40}$", "",
-                       (item.get("title") or "").strip())
-        for u in bing_search_urls(title, limit=3, timeout=timeout):
-            tried.append(u)
-            text = fetch_article(u, timeout=timeout, max_chars=max_chars)
+        for query in _query_variants(item.get("title") or ""):
+            for u in bing_search_urls(query, limit=3, timeout=timeout):
+                tried.append(u)
+                text = fetch_article(u, timeout=timeout, max_chars=max_chars)
+                if text:
+                    used = u
+                    break
             if text:
-                used = u
                 break
     return {"article_text": text, "article_url": used,
             "article_fetched": bool(text), "tried_urls": tried}

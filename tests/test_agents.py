@@ -194,6 +194,54 @@ class TestArticleBody(unittest.TestCase):
             urls = bing_search_urls("श्रद्धा कपूर ईठा", limit=3)
         self.assertEqual(urls, ["https://www.patrika.com/news/x"])
 
+    def test_truncated_title_resolves_via_first_clause_query(self):
+        # Regression: the real Shraddha RSS title is truncated mid-word
+        # ("...पर भ...") and Bing returns ZERO URLs for it. resolve_body
+        # must fall back to the first-clause query and find the article.
+        import unittest.mock as mock
+        import article_body
+        truncated = ("थिएटर में फैंस के सामने रो पड़ीं श्रद्धा कपूर: "
+                     "दर्शकों की तारीफ सुन छलके आंसू; कंगना संग पुरानी "
+                     "तस्वीर पर भ... - Dainik Bhaskar")
+        patrika = "https://www.patrika.com/entertainment-news/eetha"
+        queries = []
+
+        def fake_bing(query, limit=3, timeout=15):
+            queries.append(query)
+            # Real Bing behaviour (verified live): the poisoned full
+            # truncated title returns ZERO URLs; only the clean first
+            # clause finds the Patrika article.
+            if query == "थिएटर में फैंस के सामने रो पड़ीं श्रद्धा कपूर":
+                return [patrika]
+            return []
+
+        body = ("श्रद्धा कपूर मुंबई के एक थिएटर में अचानक पहुंच गईं। "
+                "फैंस से इतना प्यार देखकर वह रो पड़ीं, क्योंकि एक दर्शक "
+                "ने बताया कि फिल्म देखकर उनकी मां भी काफी रोई थीं। "
+                "फिल्म 'ईठा' 4 दिसंबर 2026 को रिलीज हुई है।")
+        def fake_fetch(url, timeout=15, max_chars=3000):
+            # Google News CBMi links never resolve (real behaviour) —
+            # only the Patrika URL yields a body.
+            if "news.google.com" in url:
+                return ""
+            return body
+
+        item = {"title": truncated,
+                "url": "https://news.google.com/rss/articles/CBMiX",
+                "evidence_urls": []}
+        with mock.patch.object(article_body, "bing_search_urls",
+                               side_effect=fake_bing), \
+             mock.patch.object(article_body, "fetch_article",
+                               side_effect=fake_fetch):
+            out = article_body.resolve_body(item)
+        self.assertTrue(out["article_fetched"])
+        self.assertEqual(out["article_url"], patrika)
+        self.assertIn("मां भी काफी रोई", out["article_text"])
+        # The poisoned full title was tried first, the clean first
+        # clause is what actually found the article.
+        self.assertIn("थिएटर में फैंस के सामने रो पड़ीं श्रद्धा कपूर",
+                      queries)
+
     def test_ellipsis_discourse_marker_splits_and_keeps_reason(self):
         # "... तभी ..." is a truncated quote glued to the next
         # sentence: split there, drop the dangling quote fragment,
