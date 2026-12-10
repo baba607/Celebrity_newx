@@ -29,12 +29,29 @@ POLL_TIMEOUT_SECONDS = 600  # 10 minutes (60 x 10s polls)
 PUBLISH_RETRY_WAIT_SECONDS = 30
 
 
+def _raise_for_status(r, what):
+    """raise_for_status that keeps the error body in the message.
+
+    A bare 400 tells nobody anything (run #11, Dec 10: FB + IG both
+    failed with bare 400s and the log had no body to diagnose). The
+    HTTPError type and its .response are preserved so the retry-on-400
+    logic in publish() keeps working.
+    """
+    try:
+        r.raise_for_status()
+    except requests.exceptions.HTTPError as e:
+        body = (getattr(r, "text", "") or "")[:500]
+        raise requests.exceptions.HTTPError(
+            f"{e} — {what} response: {body}",
+            response=getattr(e, "response", r))
+
+
 def get_container_status(creation_id, token):
     """GET /{creation_id}?fields=status_code,status. Returns the JSON."""
     r = requests.get(f"{GRAPH}/{creation_id}",
                      params={"fields": "status_code,status",
                              "access_token": token}, timeout=60)
-    r.raise_for_status()
+    _raise_for_status(r, "Instagram container status")
     return r.json()
 
 
@@ -67,7 +84,7 @@ def wait_for_finished(creation_id, token, timeout=POLL_TIMEOUT_SECONDS,
 def _publish_once(ig_user, creation_id, token):
     r = requests.post(f"{GRAPH}/{ig_user}/media_publish", data={
         "creation_id": creation_id, "access_token": token}, timeout=120)
-    r.raise_for_status()
+    _raise_for_status(r, "Instagram media_publish")
     mid = r.json().get("id")
     if not mid:
         raise RuntimeError(f"Instagram publish failed: {r.text}")
@@ -79,7 +96,7 @@ def get_permalink(media_id, token):
     r = requests.get(f"{GRAPH}/{media_id}",
                      params={"fields": "permalink", "access_token": token},
                      timeout=60)
-    r.raise_for_status()
+    _raise_for_status(r, "Instagram permalink")
     link = r.json().get("permalink")
     if not link:
         raise RuntimeError(f"Instagram permalink missing for {media_id}: "
@@ -103,7 +120,7 @@ def publish(video_path, meta, dry_run=False):
             "media_type": "REELS", "video_url": url, "caption": caption,
             "share_to_feed": "true",
             "access_token": token}, timeout=120)
-        r.raise_for_status()
+        _raise_for_status(r, "Instagram container creation")
         creation_id = r.json().get("id")
         if not creation_id:
             raise RuntimeError(f"Instagram container failed: {r.text}")
