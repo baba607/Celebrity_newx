@@ -91,6 +91,20 @@
       },
       "fingerprint": "e1369c564ef33032",
       "failed_required": []
+    },
+    {
+      "topic_id": "celebrity-0600-01",
+      "slot": "06:00",
+      "title": "celebrity | 300 — IND W vs ने ये कैसे कर दिखाया? | Celebrity_newx",
+      "status": {
+        "youtube": "PZM9R1muTkQ",
+        "facebook": "2073671770221227",
+        "instagram": "18191733673415381",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "ef64f98df6fb8953",
+      "failed_required": []
     }
   ]
 }
