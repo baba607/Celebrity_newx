@@ -60,6 +60,23 @@
         "facebook",
         "instagram"
       ]
+    },
+    {
+      "topic_id": "ronaldo-900-newstyle",
+      "slot": "15:00",
+      "title": "900 — क्रिस्टियानो रोनाल्डो ने ये कैसे कर दिखाया? | Celebrity_newx",
+      "status": {
+        "youtube": "rOOKFcsKCFc",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set",
+        "facebook": "FAILED: 400 Client Error: Bad Request for url: https://graph.facebook.com/v21.0/1473108019224778/videos — Facebook video upload response: {\"error\":{\"message\":\"Error validating access token: The session has been invalidated because the user changed their password or Facebook has changed the session for security reasons.\",\"type\":\"OAuthException\",\"code\":190,\"error_subcode\":460,\"fbtrace_id\":\"AqJVy4SWYbJcELxna4jAiTv\"}}",
+        "instagram": "FAILED: 400 Client Error: Bad Request for url: https://graph.facebook.com/v25.0/17841459450392813/media — Instagram container creation response: {\"error\":{\"message\":\"Error validating access token: The session has been invalidated because the user changed their password or Facebook has changed the session for security reasons.\",\"code\":190,\"type\":\"OAuthException\",\"error_subcode\":460,\"fbtrace_id\":\"AYADv5fUhNaSEKBImsReTq3\"}}"
+      },
+      "fingerprint": "e1369c564ef33032",
+      "failed_required": [
+        "facebook",
+        "instagram"
+      ]
     }
   ]
 }
