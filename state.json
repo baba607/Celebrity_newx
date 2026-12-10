@@ -43,6 +43,23 @@
       },
       "fingerprint": "beb45309c4226ab8",
       "failed_required": []
+    },
+    {
+      "topic_id": "ronaldo-900-newstyle",
+      "slot": "15:00",
+      "title": "900 — क्रिस्टियानो रोनाल्डो ने ये कैसे कर दिखाया? | Celebrity_newx",
+      "status": {
+        "youtube": "rOOKFcsKCFc",
+        "facebook": "FAILED: 400 Client Error: Bad Request for url: https://graph.facebook.com/v21.0/1473108019224778/videos",
+        "instagram": "FAILED: 400 Client Error: Bad Request for url: https://graph.facebook.com/v25.0/17841459450392813/media",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "e1369c564ef33032",
+      "failed_required": [
+        "facebook",
+        "instagram"
+      ]
     }
   ]
 }
