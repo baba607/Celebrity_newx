@@ -105,6 +105,20 @@
       },
       "fingerprint": "ef64f98df6fb8953",
       "failed_required": []
+    },
+    {
+      "topic_id": "cricket-1100-02",
+      "slot": "11:00",
+      "title": "cricket | साउथ अफ्रीका ने किया सूपड़ा साफ... | Celebrity_newx",
+      "status": {
+        "youtube": "TwiqeKV0oAY",
+        "facebook": "2285733338669674",
+        "instagram": "18082374824424847",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "5e390a00ee7bf303",
+      "failed_required": []
     }
   ]
 }
