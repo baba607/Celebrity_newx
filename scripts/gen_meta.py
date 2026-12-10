@@ -103,9 +103,20 @@ def _ai_meta(script, hook, topic):
     return None
 
 
+def _has_real_word(text):
+    """A title must carry at least one real word (2+ letters).
+
+    An AI title can come back as a bare garbled score such as
+    '213,0,7,.1' — digits and punctuation only, no word at all.
+    That must never ship as the video title.
+    """
+    return re.search(r"[\u0900-\u097Fa-zA-Z]{2,}", text or "") is not None
+
+
 def validate_meta(meta, script, topic=""):
     """One repair attempt: keyword-first title, relevant hashtags, unique set."""
-    if not meta.get("title") or len(meta["title"]) > 100:
+    if (not meta.get("title") or len(meta["title"]) > 100
+            or not _has_real_word(meta["title"])):
         fb = deterministic_meta(script, topic=topic)
         meta["title"] = fb["title"]
     hashtags = meta.get("hashtags") or []

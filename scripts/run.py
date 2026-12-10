@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -207,12 +208,128 @@ def retry_vault(state, dry_run, remote=None):
     return False
 
 
+def _prebuilt_already_posted(state, topic_id):
+    """True if topic_id already posted to all required platforms."""
+    for entry in state.get("posts", []):
+        if entry.get("topic_id") != topic_id:
+            continue
+        status = entry.get("status") or {}
+        ok = True
+        for p in REQUIRED:
+            v = status.get(p)
+            if not isinstance(v, str) or v in ("", "dry-run") \
+                    or v.startswith("FAILED"):
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _prebuilt_prior_results(state, topic_id):
+    """Already-posted {platform: id} for topic_id, from the latest entry."""
+    prior = {}
+    for entry in state.get("posts", []):
+        if entry.get("topic_id") != topic_id:
+            continue
+        for p, v in (entry.get("status") or {}).items():
+            if isinstance(v, str) and v not in ("", "dry-run") \
+                    and not v.startswith("FAILED"):
+                prior[p] = v
+    return prior
+
+
+def post_prebuilt(state, slot, dry_run):
+    """Post a ready-made video from output/post_now.json, if present.
+
+    Returns None when there is no marker (caller continues with the
+    normal news pipeline), 0 when the prebuilt video was posted (or was
+    already posted — never post twice), 1 when posting failed.
+
+    The marker file stays in the repo after the run (the workflow only
+    commits state.json/topics.json back), so the state.json topic_id
+    check is what prevents a second post — never rely on the marker
+    disappearing. A partial failure re-publishes ONLY the platforms
+    still missing for this topic_id.
+    """
+    marker = "output/post_now.json"
+    if not os.path.exists(marker):
+        return None
+    spec = load_json(marker, {})
+    video = spec.get("video", "")
+    topic_id = spec.get("topic_id", "prebuilt")
+    meta = spec.get("meta") or {}
+    if not video or not os.path.exists(video):
+        print(f"[run] post_now marker present but video missing: {video!r}",
+              file=sys.stderr)
+        return 1
+    if _prebuilt_already_posted(state, topic_id):
+        print(f"[run] prebuilt {topic_id} already posted — skipping, "
+              "never post twice")
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        return 0
+    # Slot-named copy so the workflow artifact step finds a video.
+    slot_video = f"output/video_{slot.replace(':', '')}.mp4"
+    if os.path.abspath(video) != os.path.abspath(slot_video):
+        shutil.copyfile(video, slot_video)
+        video = slot_video
+    save_json("output/meta.json", meta)
+    topic = {"id": topic_id, "script": spec.get("script", topic_id)}
+    prior = _prebuilt_prior_results(state, topic_id)
+    missing = [p for p in REQUIRED if p not in prior]
+    if dry_run:
+        print(f"[run] DRY-RUN OK prebuilt {topic_id} "
+              f"(would post to {missing}): {prior}")
+        return 0
+    results, failed = {}, []
+    for platform in missing:
+        try:
+            results[platform] = PUBLISHERS[platform](video, meta, dry_run)
+        except Exception as e:  # noqa: BLE001
+            results[platform] = f"FAILED: {e}"
+            failed.append(platform)
+            print(f"[run] {platform} FAILED: {e}", file=sys.stderr)
+    for platform in ("threads", "telegram"):
+        try:
+            results[platform] = PUBLISHERS[platform](video, meta, dry_run)
+        except Exception as e:  # noqa: BLE001
+            results[platform] = f"optional FAILED: {e}"
+            print(f"[run] {platform} (optional) failed: {e}",
+                  file=sys.stderr)
+    merged = dict(prior)
+    merged.update(results)
+    record(state, topic, slot, meta, merged, failed)
+    if not failed:
+        ids = {p: v for p, v in merged.items()
+               if p in REQUIRED and isinstance(v, str)
+               and not v.startswith("FAILED")}
+        post_first_comments(ids)
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+        print(f"[run] OK prebuilt {topic_id}: {merged}")
+        return 0
+    print(f"[run] FAILED required platforms: {failed} — recorded "
+          "in state.json", file=sys.stderr)
+    return 1
+
+
 def run_slot(slot, dry_run):
     bank = load_json("topics.json", {"topics": []})
     state = load_json("state.json", {"posts": []})
     remote = _use_remote_vault(dry_run)
     if retry_vault(state, dry_run, remote=remote):
         return 0
+
+    # Ready-made video requested (output/post_now.json)? Post exactly
+    # that file — no rebuild — and never post it twice (state check).
+    prebuilt = post_prebuilt(state, slot, dry_run)
+    if prebuilt is not None:
+        return prebuilt
 
     # Fresh news -> agent pipeline (trend -> research -> verify + SEO)
     # -> scripts for this slot. The pipeline NEVER blocks the slot:

@@ -25,7 +25,7 @@ from article_body import (  # noqa: E402
     bing_search_urls, extract_body_text, fetch_first, has_body_facts,
     split_sentences,
 )
-from gen_scripts import deterministic_script  # noqa: E402
+from gen_scripts import deterministic_script, hindi_date  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 
@@ -304,7 +304,7 @@ class TestFullStoryScript(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertIn("श्रद्धा कपूर", out["script"])   # who
         self.assertIn("मुंबई", out["script"])          # where
-        self.assertIn("8 दिसंबर 2026", out["script"])  # when (published)
+        self.assertIn(hindi_date(item["published_at"]), out["script"])  # when (published)
         self.assertIn("थिएटर", out["script"])          # what
         for phrase in ("सोशल मीडिया पर भी लोगों की अलग-अलग राय",
                        "पूरी सच्चाई अभी सामने आनी बाकी है"):

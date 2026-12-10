@@ -244,6 +244,22 @@ class TestMeta(unittest.TestCase):
         meta = validate_meta({"title": "क्रिकेट खबर", "hashtags": []}, "क्रिकेट खबर")
         self.assertIn("#CelebrityNewx", meta["hashtags"])
 
+    def test_validate_rejects_garbled_score_title(self):
+        # Overnight cricket video shipped with a title like "213,0,7,.1"
+        # (digits/punctuation, no real word). It must fall back to a
+        # deterministic title built from the script instead.
+        script = "क्रिकेट में बड़ा रिकॉर्ड टूटा। टीम ने 213 रन बनाए।"
+        meta = validate_meta({"title": "213,0,7,.1", "hashtags": []},
+                             script, topic="cricket")
+        self.assertNotEqual(meta["title"], "213,0,7,.1")
+        self.assertRegex(meta["title"], r"[\u0900-\u097Fa-zA-Z]{2,}")
+
+    def test_validate_keeps_title_with_score_and_words(self):
+        # A legit title that happens to carry a score must NOT be replaced.
+        meta = validate_meta({"title": "213 रन का रिकॉर्ड टूटा", "hashtags": []},
+                             "क्रिकेट में बड़ा रिकॉर्ड टूटा।")
+        self.assertEqual(meta["title"], "213 रन का रिकॉर्ड टूटा")
+
 
 class TestCaptions(unittest.TestCase):
     def test_word_timings_use_script_words(self):
@@ -823,7 +839,11 @@ class TestRepoHygiene(unittest.TestCase):
                          r"ya29\.[0-9A-Za-z_-]{10,}|EAAC[A-Za-z0-9]{20,})")
         bad = []
         for dirpath, _, files in os.walk(ROOT):
-            if ".git" in dirpath or "output" in dirpath:
+            if ".git" in dirpath or "output" in dirpath \
+                    or ".venv" in dirpath:
+                # .venv is gitignored third-party code (e.g. yt-dlp
+                # extractors carry lookalike key strings) — never repo
+                # code and never pushed; only scan real repo files.
                 continue
             for fn in files:
                 p = os.path.join(dirpath, fn)
