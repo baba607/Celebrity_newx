@@ -260,6 +260,33 @@ class TestMeta(unittest.TestCase):
                              "क्रिकेट में बड़ा रिकॉर्ड टूटा।")
         self.assertEqual(meta["title"], "213 रन का रिकॉर्ड टूटा")
 
+    def test_validate_rejects_bare_number_lead_title(self):
+        # Dec 11: a title led with a bare number — "300 — IND W vs ने
+        # ये कैसे कर दिखाया?" — a bare number means nothing on its
+        # own and must be rejected/regenerated.
+        script = "क्रिकेट में बड़ा रिकॉर्ड टूटा। टीम ने 213 रन बनाए।"
+        meta = validate_meta(
+            {"title": "300 — IND W vs ने ये कैसे कर दिखाया?",
+             "hashtags": []},
+            script, topic="cricket",
+            hook="300 — IND W vs ने ये कैसे कर दिखाया?")
+        self.assertFalse(meta["title"].startswith("300"))
+        self.assertRegex(meta["title"], r"[\u0900-\u097Fa-zA-Z]{2,}")
+
+    def test_validate_keeps_number_with_unit_lead(self):
+        # "213 रन" is a fact, not a bare number — it stays.
+        meta = validate_meta({"title": "213 रन का रिकॉर्ड टूटा",
+                              "hashtags": []},
+                             "क्रिकेट में बड़ा रिकॉर्ड टूटा।")
+        self.assertEqual(meta["title"], "213 रन का रिकॉर्ड टूटा")
+
+    def test_deterministic_meta_strips_bare_number_hook(self):
+        meta = deterministic_meta(
+            "क्रिकेट में बड़ा रिकॉर्ड टूटा। टीम ने 213 रन बनाए। " * 5,
+            hook="300 — IND W vs ने ये कैसे कर दिखाया?",
+            topic="cricket")
+        self.assertFalse(meta["title"].startswith("300"))
+
 
 class TestCaptions(unittest.TestCase):
     def test_word_timings_use_script_words(self):

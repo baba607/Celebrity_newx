@@ -23,7 +23,10 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from fetch_photos import (  # noqa: E402
     get_photos, is_free_license, photo_credit_line, ai_scene_prompt,
 )
-from verify_news import substance_score, verify_items, load_verification_config  # noqa: E402
+from verify_news import (  # noqa: E402
+    substance_score, verify_items, load_verification_config,
+    has_concrete_fact, is_preview_no_result,
+)
 from agents.trend_agent import rank_items  # noqa: E402
 
 NOW = datetime(2026, 12, 8, 4, 0, tzinfo=timezone.utc)
@@ -249,6 +252,91 @@ class TestSubstanceIntegration(unittest.TestCase):
         self.assertEqual(len(ranked), 1)
         self.assertIn("500 करोड़", ranked[0]["title"])
         self.assertGreaterEqual(ranked[0]["substance_score"], 2)
+
+
+class TestConcreteFactGate(unittest.TestCase):
+    """Dec 11: a story is usable ONLY with a concrete fact — a
+    scoreline/result, a record, a dated event or an announcement.
+    A bare time-gap number ("7 साल बाद") or "चर्चा में है /
+    अलग-अलग राय" filler does NOT count, and a how-to-watch preview
+    with no result yet is not a video."""
+
+    def test_zero_fact_script_has_no_concrete_fact(self):
+        # The EXACT cricket-1100-02 script: no score, match, names,
+        # result or event — only "7 साल बाद" and filler.
+        text = ("साउथ अफ्रीका ने किया सूपड़ा साफ, 7 साल बाद दिखा ऐसा "
+                "नजारा। यह खबर अभी सबसे ज़्यादा चर्चा में है। कहा जाता "
+                "है कि इस खबर की पूरी पुष्टि अभी बाकी है। लोगों की "
+                "अलग-अलग राय है।")
+        self.assertFalse(has_concrete_fact(text))
+
+    def test_real_result_story_has_concrete_fact(self):
+        self.assertTrue(has_concrete_fact(
+            "भारत ने ऑस्ट्रेलिया को 6 विकेट से हराया, रोहित शर्मा ने "
+            "121 रन बनाए।"))
+        self.assertTrue(has_concrete_fact(
+            "विराट कोहली ने 50वां शतक लगाकर रिकॉर्ड तोड़ा।"))
+        self.assertTrue(has_concrete_fact(
+            "फिल्म 'ईठा' का ट्रेलर 4 दिसंबर 2026 को रिलीज़ हुआ।"))
+
+    def test_bare_time_gap_alone_is_not_a_fact(self):
+        self.assertFalse(has_concrete_fact("7 साल बाद दिखा ऐसा नजारा।"))
+        self.assertFalse(has_concrete_fact(
+            "यह खबर अभी सबसे ज़्यादा चर्चा में है।"))
+
+    def test_preview_without_result_is_detected(self):
+        item = {"title": ("IND Women vs SA Women One-off Test: Start "
+                          "time, date, venue and how to watch "
+                          "India-South Africa clash globally"),
+                "description": "Live coverage will be available across "
+                               "multiple regions.",
+                "article_text": "GMT on all four days."}
+        self.assertTrue(is_preview_no_result(item))
+
+    def test_preview_with_result_is_not_a_preview(self):
+        item = {"title": ("IND Women vs SA Women One-off Test: how to "
+                          "watch"),
+                "description": "",
+                "article_text": "भारत ने दक्षिण अफ्रीका को 2-1 से हराया।"}
+        self.assertFalse(is_preview_no_result(item))
+
+    def test_verify_rejects_preview_and_zero_fact_stories(self):
+        cfg = load_verification_config(
+            os.path.join(ROOT, "config", "topics.yaml"))
+
+        def _item(title, source, description="", article_text=""):
+            return {"title": title, "source": source,
+                    "url": "https://example.com/a",
+                    "published_at": NOW.isoformat(), "topic": "cricket",
+                    "origin": "indian", "description": description,
+                    "article_text": article_text}
+
+        preview = _item(
+            "IND Women vs SA Women One-off Test: Start time, date, "
+            "venue and how to watch India-South Africa clash globally",
+            "Times of India",
+            description="Live coverage will be available across "
+                        "multiple regions.",
+            article_text="GMT on all four days.")
+        zero_fact = _item(
+            "साउथ अफ्रीका ने किया सूपड़ा साफ, 7 साल बाद दिखा ऐसा नजारा",
+            "India TV Hindi",
+            description="यह खबर अभी सबसे ज़्यादा चर्चा में है। लोगों "
+                        "की अलग-अलग राय है।")
+        result = _item(
+            "भारत ने ऑस्ट्रेलिया को 6 विकेट से हराया, रोहित शर्मा ने "
+            "121 रन बनाए",
+            "Times of India",
+            article_text="रोहित शर्मा ने 121 रन बनाए।")
+        verified, _ = verify_items([preview, zero_fact, result], cfg, NOW)
+        by_title = {v["title"]: v for v in verified}
+        self.assertEqual(by_title[preview["title"]]["status"], "REJECTED")
+        self.assertIn("preview",
+                      by_title[preview["title"]]["status_reason"])
+        self.assertEqual(by_title[zero_fact["title"]]["status"], "REJECTED")
+        self.assertFalse(by_title[zero_fact["title"]]["usable"])
+        # The real result story stays usable.
+        self.assertTrue(by_title[result["title"]]["usable"])
 
 
 if __name__ == "__main__":

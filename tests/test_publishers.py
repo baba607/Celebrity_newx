@@ -90,7 +90,10 @@ class TestPublisherErrorBody(unittest.TestCase):
 
 class TestNewstyleEncodingGuard(unittest.TestCase):
     def test_builder_forces_tv_range_yuv420p_and_stereo(self):
-        with open(os.path.join(ROOT, "scripts", "newstyle_sample.py"),
+        # The ffmpeg command now lives in the shared builder
+        # scripts/newstyle_video.py (newstyle_sample.py is a thin
+        # wrapper over it) — the guard follows the command.
+        with open(os.path.join(ROOT, "scripts", "newstyle_video.py"),
                   encoding="utf-8") as f:
             src = f.read()
         # Full-range JPEG photos leak yuvj420p through the filter graph;
@@ -102,6 +105,13 @@ class TestNewstyleEncodingGuard(unittest.TestCase):
         # Builder must fail loudly if the output is not yuv420p/stereo.
         self.assertIn("pix_fmt is not yuv420p", src)
         self.assertIn("audio is not stereo", src)
+
+    def test_sample_is_a_thin_wrapper_over_shared_builder(self):
+        with open(os.path.join(ROOT, "scripts", "newstyle_sample.py"),
+                  encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("build_newstyle_video", src)
+        self.assertIn("from newstyle_video import", src)
 
 
 if __name__ == "__main__":

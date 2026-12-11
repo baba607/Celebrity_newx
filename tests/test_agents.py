@@ -23,7 +23,7 @@ from agents.insights_agent import learn  # noqa: E402
 from agents.pipeline import run_pipeline  # noqa: E402
 from article_body import (  # noqa: E402
     bing_search_urls, extract_body_text, fetch_first, has_body_facts,
-    split_sentences,
+    split_sentences, _is_junk_sentence,
 )
 from gen_scripts import deterministic_script, hindi_date  # noqa: E402
 
@@ -252,6 +252,42 @@ class TestArticleBody(unittest.TestCase):
         self.assertEqual(len(sents), 1)
         self.assertIn("मां भी काफी रोई", sents[0])
         self.assertNotIn("मैं बहुत ज्यादा", sents[0])
+
+    def test_dec11_engagement_boilerplate_is_junk(self):
+        # The EXACT sentences from the Dec 11 celebrity-0600-01 video
+        # that were read aloud as news — site navigation / engagement
+        # prompts and sidebar leads, never body text.
+        junk = [
+            "Add Cricket News as a Preferred Source by clicking here.",
+            "Head to the comments section to give us your views on "
+            "this story and share your opinion with our Cricket News "
+            "Community, or you can visit Facebook, Instagram, and X "
+            "(Twitter) to share your views on our socials.",
+            "MORE: Are Smriti Mandhana and Harmanpreet Kaur at odds.",
+            "IND Women vs SA Women One-off Test: Start time, date, "
+            "venue and how to watch India-South Africa clash globally "
+            "originally appeared on Cricket News.",
+            "Live coverage will be available across multiple regions, "
+            "with TV and streaming options varying by country.",
+            "GMT on all four days.",
+        ]
+        for sent in junk:
+            self.assertTrue(_is_junk_sentence(sent), sent)
+
+    def test_dec11_junk_never_reaches_script_sentences(self):
+        # The junk is dropped when the body is split into sentences
+        # (script building), so it can never be narrated as news.
+        text = ("IND Women vs SA Women One-off Test: Start time, date, "
+                "venue and how to watch India-South Africa clash "
+                "globally originally appeared on Cricket News. Add "
+                "Cricket News as a Preferred Source by clicking here. "
+                "भारत ने दक्षिण अफ्रीका को 6 विकेट से हराया। "
+                "रोहित शर्मा ने 121 रन बनाए।")
+        sents = split_sentences(text)
+        joined = " ".join(sents)
+        self.assertIn("6 विकेट से हराया", joined)
+        self.assertNotIn("Preferred Source", joined)
+        self.assertNotIn("originally appeared on", joined)
 
 
 class TestFullStoryScript(unittest.TestCase):

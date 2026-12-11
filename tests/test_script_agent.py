@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 from script_agent import (  # noqa: E402
     NEAR_DUP_THRESHOLD, content_words, dedupe_sentences,
-    generate_ai_script, pick_outro, sentence_overlap, validate_script,
+    generate_ai_script, make_hook, pick_outro, sentence_overlap,
+    strip_source_mentions, validate_script,
     write_script, write_script_deterministic,
 )
 from gen_scripts import FILLER_PHRASES, deterministic_script  # noqa: E402
@@ -231,6 +232,96 @@ class TestScriptAgent(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertTrue(600 <= len(out["script"]) <= 1250,
                         f"script length {len(out['script'])}")
+
+
+class TestDec11ScriptCleanup(unittest.TestCase):
+    """Dec 11: source-attribution sentences and filler must never
+    become the video, and a zero-fact story must return None (the
+    slot falls through to the evergreen fallback)."""
+
+    def test_strip_source_mentions_drops_attribution(self):
+        # Attribution sentences on middle lines are dropped whole;
+        # real fact sentences survive.
+        text = ("भारत ने ऑस्ट्रेलिया को 6 विकेट से हराया।\n"
+                "यह खबर originally appeared on Cricket News।\n"
+                "साउथ अफ्रीका की खबर के मुताबिक, यह खबर चर्चा में है।\n"
+                "रोहित शर्मा ने 121 रन बनाए।")
+        out = strip_source_mentions(text)
+        self.assertNotIn("originally appeared on", out)
+        self.assertNotIn("की खबर के मुताबिक", out)
+        self.assertIn("6 विकेट से हराया", out)
+        self.assertIn("121 रन बनाए", out)
+
+    def test_zero_fact_story_returns_none(self):
+        # The EXACT cricket-1100-02 shape: no score, match, names,
+        # result or event — only "7 साल बाद" and filler.
+        item = {"title": ("साउथ अफ्रीका ने किया सूपड़ा साफ, 7 साल बाद "
+                          "दिखा ऐसा नजारा - India TV Hindi"),
+                "source": "India TV Hindi",
+                "published_at": "2026-12-11T04:00:00Z",
+                "description": ("साउथ अफ्रीका ने किया सूपड़ा साफ, 7 "
+                                "साल बाद दिखा ऐसा नजारा।"),
+                "article_text": ("साउथ अफ्रीका ने किया सूपड़ा साफ, 7 "
+                                 "साल बाद दिखा ऐसा नजारा। यह खबर अभी "
+                                 "सबसे ज़्यादा चर्चा में है। कहा जाता "
+                                 "है कि इस खबर की पूरी पुष्टि अभी बाकी "
+                                 "है। लोगों की अलग-अलग राय है।"),
+                "verification_status": "DEVELOPING",
+                "topic": "cricket"}
+        self.assertIsNone(write_script_deterministic(item, "cricket"))
+        self.assertIsNone(deterministic_script(item, "cricket"))
+
+    def test_real_result_story_still_builds(self):
+        item = {"title": ("भारत ने ऑस्ट्रेलिया को 6 विकेट से हराया, "
+                          "रोहित शर्मा ने 121 रन बनाए"),
+                "source": "Times of India",
+                "published_at": "2026-12-11T04:00:00Z",
+                "description": ("भारत ने ऑस्ट्रेलिया को 6 विकेट से "
+                                "हराया।"),
+                "article_text": ("भारत ने ऑस्ट्रेलिया को 6 विकेट से "
+                                 "हराया। रोहित शर्मा के 121 रनों की "
+                                 "बदौलत भारत ने लक्ष्य हासिल किया। "
+                                 "रोहित शर्मा ने कहा कि टीम ने मिलकर "
+                                 "अच्छा प्रदर्शन किया और सभी खिलाड़ियों "
+                                 "ने अपना सर्वश्रेष्ठ दिया। यह जीत "
+                                 "सीरीज में भारत की दूसरी जीत है। मैच "
+                                 "मुंबई के वानखेड़े स्टेडियम में खेला "
+                                 "गया। "
+                                 "ऑस्ट्रेलिया ने पहले बल्लेबाजी करते हुए "
+                                 "245 रन बनाए थे। भारत ने 46वें ओवर में "
+                                 "लक्ष्य हासिल कर लिया। सीरीज अब 2-1 से "
+                                 "भारत के पक्ष में है। रोहित शर्मा ने "
+                                 "अपनी पारी में 14 चौके और 2 छक्के "
+                                 "लगाए। मैन ऑफ द मैच का अवॉर्ड भी रोहित "
+                                 "शर्मा को मिला।"),
+                "verification_status": "VERIFIED",
+                "topic": "cricket"}
+        out = write_script_deterministic(item, "cricket")
+        self.assertIsNotNone(out)
+        self.assertIn("121 रन", out["script"])
+        self.assertEqual(validate_script(out["script"], item), [])
+
+    def test_validator_rejects_fact_free_script(self):
+        item = _shraddha_item()
+        script = ("साउथ अफ्रीका ने किया सूपड़ा साफ, 7 साल बाद दिखा ऐसा "
+                  "नजारा। यह खबर अभी सबसे ज़्यादा चर्चा में है। लोगों "
+                  "की अलग-अलग राय है। जैसे ही कोई नया अपडेट आता है, हम "
+                  "आपको बताएंगे। ऐसी ही खबरों के लिए फॉलो करें।")
+        issues = validate_script(script, item)
+        self.assertTrue(any("concrete fact" in i for i in issues),
+                        f"fact-free script not flagged: {issues}")
+
+    def test_hook_prefers_number_with_unit_over_bare_number(self):
+        # Dec 11: the hook led with a bare "300" — a number with a
+        # unit ("350 फिल्में") must always lead the hook, never a
+        # bare number.
+        hook = make_hook(
+            "मिथुन चक्रवर्ती",
+            "मिथुन ने 350 फिल्में कीं, 300 का आंकड़ा भी पार",
+            "मिथुन चक्रवर्ती ने 350 फिल्मों में काम किया है। 300 का "
+            "आंकड़ा भी उनके नाम है।")
+        self.assertTrue(hook.startswith("350"),
+                        f"hook must lead with the unit'd number: {hook!r}")
 
 
 if __name__ == "__main__":
