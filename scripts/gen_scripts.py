@@ -87,7 +87,10 @@ def score_hook(hook):
 
 
 def qc_script(script):
-    """QC: length 600-1250 chars, first line is hook, ends with CTA."""
+    """QC: length 600-1250 chars, first line is hook, ends with CTA,
+    no filler padding, and at least one concrete fact (scoreline /
+    result / record / dated event / announcement) — a fact-free script
+    is rejected (Dec 11, cricket-1100-02), never padded."""
     n = len(script.strip())
     if not (600 <= n <= 1250):
         return False, f"script length {n} outside 600-1250"
@@ -98,6 +101,14 @@ def qc_script(script):
     if "कमेंट" not in script and "comment" not in script.lower() \
             and "फॉलो" not in script:
         return False, "no smart CTA at the end"
+    low = script.lower()
+    if any(p.lower() in low for p in FILLER_PHRASES):
+        return False, "script contains filler padding"
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from verify_news import has_concrete_fact  # noqa: E402
+    if not has_concrete_fact(script):
+        return False, ("script has no concrete fact (no scoreline, "
+                       "result, record, dated event or announcement)")
     return True, "ok"
 
 

@@ -177,6 +177,64 @@ def has_substance(item):
     """True when a story has at least one substance category."""
     score, _ = substance_score(item)
     return score >= SUBSTANCE_MIN_PASS
+
+
+# --- concrete fact: is there anything real to report? ------------------
+# Dec 11: a "how to watch" preview (IND W vs SA W Test, no result yet)
+# and a zero-fact filler story ("साउथ अफ्रीका ने किया सूपड़ा साफ...
+# चर्चा में है, अलग-अलग राय...") both became videos. Substance alone
+# does not catch them: "मैच" matches an event keyword and "7 साल बाद"
+# looks like a number. A story is usable ONLY with a concrete fact:
+# a scoreline/result, a record, a dated event, or an announcement.
+# A bare time-gap number ("7 साल बाद") or "charcha mein hai /
+# alag-alag rai" filler does NOT count.
+_SCORELINE_RE = re.compile(r"\d{1,3}\s*[-–—]\s*\d{1,3}")
+_RESULT_VERBS = (
+    "हराया", "जीता", "जीती", "जीत", "won", "beat", "defeated",
+    "हारा", "हारी", "lost", "चैंपियन", "champion",
+)
+_PREVIEW_MARKERS = (
+    "how to watch", "start time", "venue and how to watch",
+    "where to watch", "live streaming", "कैसे देखें", "कब शुरू होगा",
+    "कहाँ देखें", "कहां देखें", "कैसे देख सकते हैं",
+)
+
+
+def has_concrete_fact(text):
+    """True when the text carries at least one concrete fact: a
+    scoreline/result, a quantity number, a record/achievement, or a
+    concrete event keyword. A bare time-gap ("7 साल बाद") or filler
+    ("चर्चा में है", "अलग-अलग राय") does not count."""
+    t = (text or "").lower()
+    if _SCORELINE_RE.search(t):
+        return True
+    if _has_quantity_number(t):
+        return True
+    if any(kw in t for kw in _ACHIEVEMENT_KEYWORDS):
+        return True
+    if any(kw in t for kw in _EVENT_KEYWORDS):
+        return True
+    return False
+
+
+def is_preview_no_result(item):
+    """True for a preview / how-to-watch article with no result yet:
+    the title/body is about when/where/how to watch, and nothing in
+    it reports a scoreline or a result. Such a story has nothing to
+    tell the viewer — it must fall through to the evergreen fallback,
+    never become a video."""
+    text = " ".join([
+        item.get("title", "") or "",
+        item.get("description", "") or "",
+        item.get("article_text", "") or "",
+    ]).lower()
+    if not any(m in text for m in _PREVIEW_MARKERS):
+        return False
+    if _SCORELINE_RE.search(text):
+        return False
+    if any(v in text for v in _RESULT_VERBS):
+        return False
+    return True
 SOURCE_SUFFIX_SEPS = (" - ", " | ", " – ", " — ", " : ")
 
 MAX_AGE_HOURS = 24
@@ -394,6 +452,17 @@ def verify_items(items, cfg=None, now=None):
             else:
                 status, reason = ("REJECTED",
                                   "sensitive topic without strong evidence")
+        elif is_preview_no_result(
+                {**rep, "description": " ".join(
+                    (i.get("description", "") or "") for i in group),
+                 "article_text": rep.get("article_text", "") or ""}):
+            # A preview / how-to-watch piece with no result yet has
+            # nothing to tell the viewer (Dec 11: IND W vs SA W Test
+            # preview became a video of scraped boilerplate). Checked
+            # before substance: a preview has no substance anyway, and
+            # the preview reason is the informative one.
+            status, reason = ("REJECTED",
+                              "preview/how-to-watch, no result yet")
         elif sub_score < SUBSTANCE_MIN_PASS:
             # No substance even if trending: emotional/viral gossip is
             # never a video. Quality over quantity — fewer videos, all

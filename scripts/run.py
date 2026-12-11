@@ -396,7 +396,7 @@ def run_slot(slot, dry_run):
                  "topic": ev_data.get("category", "records"),
                  "evergreen": True}
         video = f"output/video_{slot.replace(':', '')}.mp4"
-        subprocess.run([sys.executable, "scripts/make_video.py", "--script",
+        subprocess.run([sys.executable, "scripts/newstyle_video.py", "--script",
                         "output/evergreen_script.txt", "--topic",
                         topic["topic"], "--image-query",
                         ev_data.get("who", ""), "--slot", slot, "--out",
@@ -444,7 +444,7 @@ def run_slot(slot, dry_run):
         return 0
 
     video = f"output/video_{slot.replace(':', '')}.mp4"
-    subprocess.run([sys.executable, "scripts/make_video.py", "--drafts",
+    subprocess.run([sys.executable, "scripts/newstyle_video.py", "--drafts",
                     "output/drafts.json", "--slot", slot, "--out", video],
                    check=True)
     meta = generate_meta(topic["script"], topic.get("hook", ""),

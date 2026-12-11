@@ -41,6 +41,7 @@ def _keywords(script, topic="", limit=5):
 def deterministic_meta(script, hook="", topic="", slot="06:00",
                        photo_credits=""):
     """Content-extractive fallback — always works, no AI needed."""
+    hook = strip_bare_number_lead(hook)
     kws = _keywords(script, topic)
     main = kws[0] if kws else "ताज़ा खबरें"
     title = f"{main} | {hook[:40].strip()} | {CHANNEL}" if hook else \
@@ -113,11 +114,52 @@ def _has_real_word(text):
     return re.search(r"[\u0900-\u097Fa-zA-Z]{2,}", text or "") is not None
 
 
-def validate_meta(meta, script, topic=""):
+# Units that make a leading number meaningful: "213 रन" is a fact,
+# "300" alone is not. A title (or hook) leading with a bare number
+# ("300 — IND W vs...") is rejected/regenerated (Dec 11).
+_TITLE_NUMBER_UNITS = (
+    "करोड़", "लाख", "हज़ार", "हजार", "फिल्में", "फिल्म", "हिट",
+    "रन", "विकेट", "साल", "हफ्ते", "हफ्ता", "दिन", "महीने", "महीना",
+    "भाषाएं", "भाषा", "अवॉर्ड", "अवार्ड", "रिकॉर्ड", "मैच", "गेंदें",
+    "चौके", "छक्के", "सेंटीमीटर", "मीटर", "सेकंड", "घंटे", "शतक",
+    "विकेटें", "मैचों", "गोल", "पॉइंट", "अंक",
+)
+_BARE_NUMBER_LEAD_RE = re.compile(
+    r"^\s*[\d\u0966-\u096F]+(?:[.,][\d\u0966-\u096F]+)?\s*")
+
+
+def starts_with_bare_number(text):
+    """True when the text leads with a number that carries no unit:
+    "300 — IND W vs..." is bare; "213 रन का रिकॉर्ड" and "50वां शतक"
+    are not (unit word / ordinal suffix follows the number)."""
+    m = _BARE_NUMBER_LEAD_RE.match(text or "")
+    if not m:
+        return False
+    rest = (text or "")[m.end():].lstrip(" -–—")
+    if rest[:2] in ("वां", "वीं", "वें"):
+        return False
+    word = re.match(r"[\u0900-\u097Fa-zA-Z]+", rest)
+    return not (word and word.group(0) in _TITLE_NUMBER_UNITS)
+
+
+def strip_bare_number_lead(text):
+    """Remove a leading bare number ("300 — " -> "") from a hook/title
+    segment; a number with a unit ("213 रन...") is left untouched."""
+    if starts_with_bare_number(text):
+        m = _BARE_NUMBER_LEAD_RE.match(text or "")
+        return (text or "")[m.end():].lstrip(" -–—")
+    return text
+
+
+def validate_meta(meta, script, topic="", hook=""):
     """One repair attempt: keyword-first title, relevant hashtags, unique set."""
-    if (not meta.get("title") or len(meta["title"]) > 100
-            or not _has_real_word(meta["title"])):
-        fb = deterministic_meta(script, topic=topic)
+    title = meta.get("title") or ""
+    if (not title or len(title) > 100
+            or not _has_real_word(title)
+            or any(starts_with_bare_number(seg)
+                   for seg in title.split("|"))):
+        fb = deterministic_meta(script, hook=strip_bare_number_lead(hook),
+                                topic=topic)
         meta["title"] = fb["title"]
     hashtags = meta.get("hashtags") or []
     if BRAND_HASHTAG not in hashtags:
@@ -148,7 +190,7 @@ def generate_meta(script, hook="", topic="", slot="06:00",
             for key in ("description", "caption"):
                 if meta.get(key) and photo_credits not in meta[key]:
                     meta[key] = f"{meta[key]}\n\n{photo_credits}"
-    return validate_meta(meta, script, topic)
+    return validate_meta(meta, script, topic, hook)
 
 
 if __name__ == "__main__":

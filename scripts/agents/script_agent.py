@@ -99,6 +99,18 @@ KNOWN_OUTLETS = (
     "India TV", "BBC Hindi", "Hindustan", "Live Hindustan",
 )
 
+# Source-attribution phrases: a sentence carrying one of these only
+# says WHERE the news came from, never the news itself — it must
+# never be narrated or captioned (standing rule: never name a news
+# source in narration, on-screen text or title; credit only in the
+# description metadata). Dec 11: "originally appeared on Cricket
+# News" and "India TV Hindi की खबर के मुताबिक" were read aloud as
+# news.
+_SOURCE_ATTRIBUTION_PATTERNS = (
+    "originally appeared on", "की खबर के मुताबिक", "खबर के मुताबिक",
+    "की खबर के अनुसार", "according to", "reported by",
+)
+
 # "यह खबर X पर छपी है" — source-attribution lines. (The "की है"
 # form is deliberately NOT matched: the published-date line "यह खबर
 # 8 दिसंबर 2026 की है।" is a plain KAB fact, not attribution — an
@@ -135,6 +147,8 @@ def strip_source_mentions(text, sources=()):
             if any(n in s.lower() for n in lowered):
                 continue
             if _SOURCE_LINE_RE.search(s):
+                continue
+            if any(p in s.lower() for p in _SOURCE_ATTRIBUTION_PATTERNS):
                 continue
             kept.append(s)
         if kept:
@@ -360,6 +374,15 @@ def extract_slots(news_item):
         if sent in seen:
             continue
         seen.add(sent)
+        # Source-attribution and filler sentences are not facts: they
+        # must never become KYA/KYU/quote material (Dec 11: "India TV
+        # Hindi की खबर के मुताबिक" and "चर्चा में है / अलग-अलग राय"
+        # filler became the whole video).
+        low = sent.lower()
+        if any(p in low for p in _SOURCE_ATTRIBUTION_PATTERNS):
+            continue
+        if any(p.lower() in low for p in FILLER_PHRASES):
+            continue
         words = content_words(sent)
         title_words = content_words(title)
         if words and len(words & title_words) / len(words) >= 0.7:
@@ -574,9 +597,13 @@ def make_hook(entity, title, body=""):
     entity = (entity or "").strip()
     text = f"{title or ''} {body or ''}"
     phrases = _number_phrases(text)
-    # Biggest number first (350 beats 7; ₹2,070 करोड़ beats 15) —
-    # the most surprising fact leads. Ties keep title order.
-    phrases.sort(key=lambda p: -p[0])
+    # Biggest number first (350 beats 7; ₹2,070 करोड़ beats 15) — the
+    # most surprising fact leads. Ties keep title order. A number WITH
+    # a unit ("350 फिल्में") always beats a bare number ("300" alone
+    # means nothing — Dec 11 hook "300 — IND W vs..." led with a bare
+    # fragment); a bare number is only used when no unit'd phrase
+    # exists (e.g. Lara's bare "400").
+    phrases.sort(key=lambda p: (0 if _unit_of(p[1]) else 1, -p[0]))
     if phrases:
         first = phrases[0][1]
         # The second number must add a DIFFERENT dimension — "41 फिल्म,
@@ -755,6 +782,22 @@ def write_script_deterministic(news_item, topic):
     # here, not downstream.
     script = clean_quote_artifacts(
         strip_source_mentions(script, [source] if source else []))
+    # Final gates (Dec 11): filler-only or fact-free scripts are not
+    # videos — the story is skipped and the slot falls through to the
+    # evergreen fallback, never padded.
+    low = script.lower()
+    if any(p.lower() in low for p in FILLER_PHRASES):
+        print(f"[script] skipping filler-padded story: "
+              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
+        return None
+    sys.path.insert(0, os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    from verify_news import has_concrete_fact  # noqa: E402
+    if not has_concrete_fact(script):
+        print(f"[script] skipping story with no concrete fact "
+              f"(no scoreline/result/record/dated event/announcement): "
+              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
+        return None
     if len(script.strip()) < 500:
         print(f"[script] skipping incomplete story "
               f"(script only {len(script.strip())} chars): "
@@ -858,6 +901,22 @@ def validate_script(script, news_item):
     if ("''" in script or '""' in script or "''" in script
             or '""' in script):
         issues.append("doubled-quote artifact in script")
+    # (g) The script must carry a concrete fact — a scoreline/result,
+    # record, dated event or announcement. A filler-only script
+    # ("चर्चा में है", "अलग-अलग राय", "7 साल बाद") is not a video
+    # (Dec 11, cricket-1100-02).
+    import os as _os
+    import sys as _sys
+    _sys.path.insert(0, _os.path.join(_os.path.dirname(
+        _os.path.abspath(__file__)), ".."))
+    from verify_news import has_concrete_fact  # noqa: E402
+    if not has_concrete_fact(script):
+        issues.append("script has no concrete fact (no scoreline, "
+                      "result, record, dated event or announcement)")
+    # (h) No source-attribution phrase survives in the script.
+    for pat in _SOURCE_ATTRIBUTION_PATTERNS:
+        if pat in script.lower():
+            issues.append(f"source-attribution phrase in script: {pat}")
     return issues
 
 

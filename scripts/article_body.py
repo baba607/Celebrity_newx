@@ -214,17 +214,35 @@ def resolve_body(item, timeout=15, max_chars=3000, bing_fallback=True):
 
 
 # Sentence-level junk: photo credits, related-article link headings,
-# "read also" pointers, and English SEO slugs that leak into <p> text.
+# "read also" pointers, English SEO slugs that leak into <p> text, and
+# site navigation / engagement prompts (Dec 11: the IND W preview
+# article's "Add as Preferred Source", "Head to the comments section"
+# and "MORE:" sidebar lines were read aloud as news).
 _JUNK_PATTERNS = (
     "फोटो सोर्स", "photo source", "photo credit", "image credit",
     "review:", "ये भी पढ़ें", "यह भी पढ़ें", "read also",
     "also read", "इंस्टॉल ऐप", "get app",
+    "preferred source", "as a preferred source", "clicking here",
+    "click here", "head to the comments", "share your opinion",
+    "share your views", "on our socials", "visit facebook",
+    "visit instagram", "visit x (twitter)", "visit our socials",
+    "originally appeared on", "gmt on", "on all four days",
+    "give us your views", "share your views on our",
+    "live coverage will be available", "tv and streaming options",
 )
+
+# Related-article sidebar leads glued onto a sentence ("MORE: Are
+# Smriti Mandhana and Harmanpreet Kaur at odds") — off-story link
+# headings, never body text.
+_SIDEBAR_LEAD_RE = re.compile(
+    r"^\s*(more|read more|also read|read also|related)\s*:", re.I)
 
 
 def _is_junk_sentence(sentence):
     low = sentence.lower()
     if any(p in low for p in _JUNK_PATTERNS):
+        return True
+    if _SIDEBAR_LEAD_RE.search(sentence.strip()):
         return True
     # Mixed junk: a sentence with SOME Devanagari but mostly Latin
     # letters is an English slug/nav line with Hindi words in it, not
