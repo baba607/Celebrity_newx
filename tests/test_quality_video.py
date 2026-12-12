@@ -164,9 +164,11 @@ class TestNoSourceNameInScript(unittest.TestCase):
         self.assertNotIn("छपी है", out["script"])
         # The source stays in the description metadata, not the video.
         self.assertIn("Dainik Bhaskar", out["desc_extra"])
-        # ...and the DEVELOPING framing survives as a plain fact.
-        self.assertIn("कहा जाता है", out["script"])
-        self.assertIn("पूरी पुष्टि अभी बाकी", out["script"])
+        # ...and there is NO hedging anywhere (Dec 11): an unconfirmed
+        # story is REJECTED upstream, never hedged into a script.
+        self.assertNotIn("कहा जाता है", out["script"])
+        self.assertNotIn("पुष्टि", out["script"])
+        self.assertNotIn("चर्चा में है", out["script"])
 
     def test_body_naming_other_outlets_is_stripped(self):
         # The body names Patrika and AajTak outright; neither may

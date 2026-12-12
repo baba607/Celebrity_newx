@@ -398,12 +398,15 @@ class TestVerifyNews(unittest.TestCase):
         self.assertFalse(verified[0]["usable"])
         self.assertEqual(select_top(verified), [])
 
-    def test_sensitive_developing_is_held_not_auto_published(self):
+    def test_sensitive_developing_is_rejected_not_held(self):
+        # Dec 11: an unconfirmed story is REJECTED — never hedged
+        # into a video, never "held" as DEVELOPING.
         items = [self._item("बॉलीवुड स्टार की मौत से फैंस शॉक में",
                             "ABP News", topic="celebrity")]
         verified, _ = verify_items(items, self.cfg, self.now)
-        self.assertEqual(verified[0]["status"], "DEVELOPING")
-        self.assertTrue(verified[0]["held_for_review"])
+        self.assertEqual(verified[0]["status"], "REJECTED")
+        self.assertTrue(verified[0]["sensitive"])
+        self.assertFalse(verified[0]["held_for_review"])
         self.assertFalse(verified[0]["usable"])
         self.assertEqual(select_top(verified), [])
 
@@ -457,10 +460,13 @@ class TestVerifyNews(unittest.TestCase):
         selected = select_top(verified, limit=3)
         # 2 usable videos, never padded with UNVERIFIED stories.
         self.assertEqual(len(selected), 2)
-        self.assertTrue(all(s["status"] in ("VERIFIED", "DEVELOPING")
+        self.assertTrue(all(s["status"] == "VERIFIED"
                             for s in selected))
 
-    def test_developing_script_marks_unconfirmed(self):
+    def test_developing_item_script_never_hedges(self):
+        # Dec 11: NO hedging anywhere — not even for a DEVELOPING
+        # item. The script states the verified facts directly; an
+        # unconfirmed story is REJECTED upstream, never hedged.
         item = self._item("फिल्म जवान का ट्रेलर 8 दिसंबर को रिलीज़ होगा",
                           "ABP News")
         item["description"] = ("शाहरुख खान की फिल्म जवान का ट्रेलर "
@@ -476,8 +482,9 @@ class TestVerifyNews(unittest.TestCase):
         item["verification_status"] = "DEVELOPING"
         out = deterministic_script(item, "bollywood")
         self.assertIsNotNone(out)
-        self.assertIn("कहा जाता है", out["script"])
-        self.assertIn("पूरी पुष्टि अभी बाकी", out["script"])
+        self.assertNotIn("कहा जाता है", out["script"])
+        self.assertNotIn("पुष्टि", out["script"])
+        self.assertNotIn("चर्चा में है", out["script"])
 
     def test_source_tiers(self):
         trusted = self.cfg["trusted_sources"]

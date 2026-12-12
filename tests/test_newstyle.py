@@ -24,8 +24,10 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import run as run_mod  # noqa: E402
 from newstyle_video import (  # noqa: E402
-    GENERIC_QUERIES, build_pages, is_generic_query, page_time_ranges,
-    photo_is_relevant, split_headline_detail,
+    CHARACTER_DIR, GENERIC_QUERIES, SAFE_BOTTOM, build_pages,
+    fallback_character, is_generic_query, page_time_ranges,
+    photo_is_relevant, render_page, resolve_background,
+    split_headline_detail, text_bounds,
 )
 
 
@@ -146,7 +148,7 @@ class TestRunSlotUsesNewstyle(unittest.TestCase):
         os.chdir(self.old)
         self.tmp.cleanup()
 
-    def _run_slot(self, pick_result, evergreen_data=None):
+    def _run_slot(self, pair_result, evergreen_data=None):
         calls = []
 
         def fake_run(cmd, **kw):
@@ -174,8 +176,8 @@ class TestRunSlotUsesNewstyle(unittest.TestCase):
                                   return_value=False), \
                 mock.patch.object(run_mod, "post_prebuilt",
                                   return_value=None), \
-                mock.patch.object(run_mod, "pick_topic",
-                                  return_value=pick_result), \
+                mock.patch.object(run_mod, "pick_paired_topic_draft",
+                                  return_value=pair_result), \
                 mock.patch.object(run_mod, "generate_meta",
                                   return_value={"title": "t",
                                                 "hashtags": []}), \
@@ -196,12 +198,22 @@ class TestRunSlotUsesNewstyle(unittest.TestCase):
     def test_news_path_uses_newstyle_video(self):
         topic = {"id": "t1", "script": "स्क्रिप्ट। " * 30,
                  "hook": "हुक", "topic": "cricket"}
-        rc, calls = self._run_slot(topic)
+        draft = {"topic_id": "news-2026-12-11-cricket", "slot": "06:00",
+                 "script": "स्क्रिप्ट। " * 30, "hook": "हुक",
+                 "bank_topic_id": "t1"}
+        rc, calls = self._run_slot((topic, draft))
         self.assertEqual(rc, 0)
         video_calls = [c for c in calls
                        if any("newstyle_video.py" in str(a) for a in c)]
         self.assertEqual(len(video_calls), 1)
+        # The builder gets ONLY the paired draft (run #16: drafts[0]
+        # was a different story than the topic) and must verify the
+        # pairing itself.
         self.assertIn("--drafts", video_calls[0])
+        self.assertIn("output/selected_draft.json", video_calls[0])
+        self.assertIn("--expect-topic-id", video_calls[0])
+        self.assertIn("t1", video_calls[0])
+        self.assertNotIn("output/drafts.json", video_calls[0])
         self.assertFalse(any("make_video.py" in str(a)
                              for c in calls for a in c))
 
@@ -209,7 +221,7 @@ class TestRunSlotUsesNewstyle(unittest.TestCase):
         ev = {"record_id": "lara-400", "script": "रिकॉर्ड। " * 30,
               "hook": "हुक", "category": "cricket",
               "who": "Brian Lara"}
-        rc, calls = self._run_slot(None, evergreen_data=ev)
+        rc, calls = self._run_slot((None, None), evergreen_data=ev)
         self.assertEqual(rc, 0)
         video_calls = [c for c in calls
                        if any("newstyle_video.py" in str(a) for a in c)]
@@ -218,6 +230,75 @@ class TestRunSlotUsesNewstyle(unittest.TestCase):
         self.assertIn("output/evergreen_script.txt", video_calls[0])
         self.assertFalse(any("make_video.py" in str(a)
                              for c in calls for a in c))
+
+
+class TestTopAlignedLayout(unittest.TestCase):
+    # Dec 11: detail sat in the lower-middle, left a big empty gap
+    # and ran under the platform UI. Text must be TOP-aligned:
+    # headline at top, detail immediately below, nothing below
+    # y=1440 (bottom ~25% is covered by YouTube/IG UI).
+
+    def test_one_line_page_stays_in_top_safe_zone(self):
+        page = render_page(["भारत ने मैच जीता।"],
+                           "121 रन — रोहित शर्मा ने ये कैसे कर दिखाया?")
+        bounds = text_bounds(page)
+        self.assertIsNotNone(bounds)
+        self.assertLess(bounds[1], 300)  # starts near the top
+        self.assertLessEqual(bounds[3], SAFE_BOTTOM)
+
+    def test_eight_line_page_stays_in_top_safe_zone(self):
+        lines = [f"भारत ने मैच जीता, पंक्ति {i}।" for i in range(1, 9)]
+        page = render_page(lines, "391 रन, 30 लाख — आईपीएल ऑक्शन ने "
+                                  "ये कैसे कर दिखाया?")
+        bounds = text_bounds(page)
+        self.assertIsNotNone(bounds)
+        self.assertLessEqual(bounds[3], SAFE_BOTTOM)
+
+    def test_short_story_leaves_bottom_empty(self):
+        page = render_page(["भारत ने मैच जीता।"],
+                           "121 रन — रोहित शर्मा ने ये कैसे कर दिखाया?")
+        bounds = text_bounds(page)
+        # One detail line ends well above the covered zone — the
+        # bottom stays empty (photo showing) instead of centring.
+        self.assertLess(bounds[3], 1000)
+
+
+class TestCharacterFallback(unittest.TestCase):
+    # Dec 11: a build with no photo must use an AI character image,
+    # not a blank dark background.
+
+    def test_fallback_character_returns_existing_file(self):
+        path = fallback_character("06:00")
+        self.assertIsNotNone(path)
+        self.assertTrue(os.path.exists(path), path)
+        self.assertTrue(path.startswith(CHARACTER_DIR))
+
+    def test_fallback_is_deterministic_per_slot(self):
+        self.assertEqual(fallback_character("06:00"),
+                         fallback_character("06:00"))
+
+    def test_no_photo_uses_character_not_blank(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("newstyle_video.resolve_photo",
+                            return_value=(None, "")):
+                path, credit, source = resolve_background(
+                    "कुछ भी", d, slot="06:00")
+        self.assertEqual(source, "character")
+        self.assertTrue(os.path.exists(path), path)
+        self.assertIn("characters", path)
+
+    def test_no_character_falls_back_to_dark(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("newstyle_video.CHARACTER_DIR",
+                            os.path.join(d, "empty")), \
+                 mock.patch("newstyle_video.resolve_photo",
+                            return_value=(None, "")):
+                path, credit, source = resolve_background(
+                    "कुछ भी", d, slot="06:00")
+            # Assertions stay inside the TemporaryDirectory block:
+            # the dark background is rendered into it.
+            self.assertEqual(source, "dark")
+            self.assertTrue(os.path.exists(path), path)
 
 
 if __name__ == "__main__":

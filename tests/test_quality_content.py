@@ -328,7 +328,16 @@ class TestConcreteFactGate(unittest.TestCase):
             "121 रन बनाए",
             "Times of India",
             article_text="रोहित शर्मा ने 121 रन बनाए।")
-        verified, _ = verify_items([preview, zero_fact, result], cfg, NOW)
+        # Dec 11: the real story needs corroboration (same headline
+        # from a second outlet) to be VERIFIED — a single-source story
+        # is REJECTED, never hedged.
+        result2 = _item(
+            "भारत ने ऑस्ट्रेलिया को 6 विकेट से हराया, रोहित शर्मा ने "
+            "121 रन बनाए",
+            "NDTV",
+            article_text="रोहित शर्मा ने 121 रन बनाए।")
+        verified, _ = verify_items(
+            [preview, zero_fact, result, result2], cfg, NOW)
         by_title = {v["title"]: v for v in verified}
         self.assertEqual(by_title[preview["title"]]["status"], "REJECTED")
         self.assertIn("preview",

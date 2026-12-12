@@ -80,14 +80,23 @@ class TestVerifyAgent(unittest.TestCase):
         self.assertEqual(selected, [])
 
     def test_seo_differs_between_two_stories(self):
+        # Dec 11: a story is VERIFIED only with corroboration — a
+        # single-source story is REJECTED, never hedged. Each story
+        # below carries the same headline from two outlets.
         a = _item("शाहरुख खान की फिल्म 500 करोड़ कलेक्शन",
                   source="NDTV", topic="bollywood",
                   description="फिल्म ने 500 करोड़ कमाए")
+        a2 = _item("शाहरुख खान की फिल्म 500 करोड़ कलेक्शन",
+                   source="Times of India", topic="bollywood",
+                   description="फिल्म ने 500 करोड़ कमाए")
         b = _item("भारत ने मैच जीता, रोहित ने 120 रन बनाए",
                   source="NDTV", topic="cricket",
                   description="रोहित ने 120 रन बनाए")
-        _, sel_a, _ = verify_and_seo([a], limit=1)
-        _, sel_b, _ = verify_and_seo([b], limit=1)
+        b2 = _item("भारत ने मैच जीता, रोहित ने 120 रन बनाए",
+                   source="Times of India", topic="cricket",
+                   description="रोहित ने 120 रन बनाए")
+        _, sel_a, _ = verify_and_seo([a, a2], limit=1)
+        _, sel_b, _ = verify_and_seo([b, b2], limit=1)
         self.assertTrue(sel_a and sel_b)
         self.assertNotEqual(sel_a[0]["seo"]["tags"], sel_b[0]["seo"]["tags"])
         self.assertNotEqual(sel_a[0]["seo"]["description"],
@@ -352,16 +361,25 @@ class TestPipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             news = os.path.join(d, "news.json")
             items = [
+                # Dec 11: each story needs corroboration (same headline
+                # from two outlets) to be VERIFIED — a single-source
+                # story is REJECTED, never hedged.
                 _item("भारत ने मैच जीता, 250 रन बनाए", hours_ago=1,
+                      description="रोहित ने 120 रन बनाए"),
+                _item("भारत ने मैच जीता, 250 रन बनाए", hours_ago=1,
+                      source="Times of India",
                       description="रोहित ने 120 रन बनाए"),
                 _item("फिल्म का कलेक्शन 500 करोड़", hours_ago=2,
                       source="Times of India", topic="bollywood",
+                      description="फिल्म ने 500 करोड़ कमाए"),
+                _item("फिल्म का कलेक्शन 500 करोड़", hours_ago=2,
+                      source="NDTV", topic="bollywood",
                       description="फिल्म ने 500 करोड़ कमाए"),
             ]
             with open(news, "w", encoding="utf-8") as f:
                 json.dump({"items": items}, f, ensure_ascii=False)
             result = run_pipeline(news, config_path=os.path.join(d, "nope.yaml"),
-                                  limit=2, fetch_articles=False)
+                                  limit=4, fetch_articles=False)
             self.assertIn("trends", result)
             self.assertIn("stories", result)
             self.assertIn("selected", result)
