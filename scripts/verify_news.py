@@ -5,9 +5,11 @@ Runs between fetch_news.py and gen_scripts.py. It checks every fetched
 story for importance, trend, authenticity and freshness — but it NEVER
 lets verification alone block all videos:
 
-* VERIFIED stories are used first, then DEVELOPING stories.
-* DEVELOPING stories are scripted with "कहा जाता है..." framing, never
-  presented as confirmed fact.
+* VERIFIED stories are used. Anything else is REJECTED — never hedged
+  into a video (Anil, Dec 11: no "कहा जाता है...", no "पुष्टि बाकी
+  है", no "चर्चा में है". Verify once; if it checks out, state it
+  directly as fact; if it cannot be verified, reject the story and
+  fall through to the evergreen fallback).
 * If fewer than 3 usable stories exist, 1-2 videos are made from the
   best usable ones. UNVERIFIED / REJECTED stories are NEVER used to
   fill the quota.
@@ -19,12 +21,13 @@ for sensitive topics only — a high total score never overrides it.
 Statuses:
 * VERIFIED   — score >= 70 with >= 2 independent sources, OR 1 trusted
                source with original statement/evidence.
-* DEVELOPING — score 50-69, or a single credible source. Usable, with
-               "कहा जाता है..." framing. Sensitive DEVELOPING stories
-               are HELD for review and never auto-published as fact.
+* DEVELOPING — no longer assigned: a story that is credible but not
+               fully confirmed is REJECTED (Dec 11 — never hedged into
+               a video). The label survives only in old reports.
 * UNVERIFIED — score < 50, or social-only / anonymous claim.
 * REJECTED   — duplicate of a kept story, > 24h old, fake/death-hoax
-               pattern, or a sensitive topic without strong evidence.
+               pattern, a sensitive topic without strong evidence, or
+               any story that is not fully confirmed.
 
 Stdlib + PyYAML only. No network calls — verification here is based on
 the fetched items' source, corroboration, date and evidence fields.
@@ -444,14 +447,10 @@ def verify_items(items, cfg=None, now=None):
         elif sensitive and not (
                 confirmation_count >= 2 and (has_trusted or evidence)
                 and score >= 70):
-            # Sensitive + no strong evidence: never auto-publish as fact.
-            if score >= 50 and tier in ("trusted", "medium"):
-                status, reason = ("DEVELOPING",
-                                  "sensitive topic, single credible source — "
-                                  "held for review, not auto-published")
-            else:
-                status, reason = ("REJECTED",
-                                  "sensitive topic without strong evidence")
+            # Sensitive + no strong evidence: never auto-publish as
+            # fact, and never hedge it either (Dec 11) — REJECTED.
+            status, reason = ("REJECTED",
+                              "sensitive topic without full confirmation")
         elif is_preview_no_result(
                 {**rep, "description": " ".join(
                     (i.get("description", "") or "") for i in group),
@@ -473,7 +472,12 @@ def verify_items(items, cfg=None, now=None):
                 (tier == "trusted" and evidence and score >= 50):
             status, reason = "VERIFIED", "corroborated / trusted + evidence"
         elif score >= 50:
-            status, reason = "DEVELOPING", "credible but not fully confirmed"
+            # Credible but not fully confirmed: REJECTED, never hedged
+            # into a video (Dec 11). Verify once; if it checks out it
+            # is VERIFIED above.
+            status, reason = ("REJECTED",
+                              "not fully confirmed — verify once or reject, "
+                              "never hedge")
         else:
             status, reason = "UNVERIFIED", "weak / social-only / anonymous source"
 
@@ -495,9 +499,8 @@ def verify_items(items, cfg=None, now=None):
             "status": status,
             "status_reason": reason,
             "sensitive": sensitive,
-            "held_for_review": bool(sensitive and status == "DEVELOPING"),
-            "usable": status == "VERIFIED" or (
-                status == "DEVELOPING" and not sensitive),
+            "held_for_review": False,
+            "usable": status == "VERIFIED",
             "verification": {
                 "source": rep.get("source", ""),
                 "original_source": rep.get("original_source")
@@ -528,14 +531,14 @@ def verify_items(items, cfg=None, now=None):
 
 
 def select_top(verified, limit=3):
-    """Top usable stories: VERIFIED first, then DEVELOPING, by score.
+    """Top VERIFIED stories, by score.
 
-    Never pads with UNVERIFIED / REJECTED / held sensitive stories —
-    returns 1-2 (or 0) when that is all that passed.
+    Never pads with UNVERIFIED / REJECTED stories — returns 1-2 (or
+    0) when that is all that passed. DEVELOPING is never usable
+    (Dec 11): an unconfirmed story is rejected, never hedged.
     """
     usable = [v for v in verified if v.get("usable")]
-    rank = {"VERIFIED": 0, "DEVELOPING": 1}
-    usable.sort(key=lambda v: (rank.get(v["status"], 2), -v["score"]))
+    usable.sort(key=lambda v: -v["score"])
     seen, selected = set(), []
     for v in usable:
         key = normalize_title(v.get("title", ""))
@@ -587,8 +590,8 @@ def build_report(verified, selected, summary, now):
         lines.append("- No video queued.")
     lines.append("")
     lines.append("Note: trending is popularity only, not proof of truth. "
-                "DEVELOPING stories are scripted with \"कहा जाता है...\" "
-                "framing and never presented as confirmed fact.")
+                "A story that is not fully confirmed is REJECTED — never "
+                "hedged into a video.")
     return "\n".join(lines)
 
 

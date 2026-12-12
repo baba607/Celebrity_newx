@@ -32,8 +32,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from article_body import (  # noqa: E402
-    find_quote_sentences, find_reason_sentences, has_body_facts,
-    split_sentences,
+    contains_hedging, find_quote_sentences, find_reason_sentences,
+    has_body_facts, split_sentences,
 )
 
 # --- provider chain (env overrides allowed per provider) -------------------
@@ -56,7 +56,7 @@ Rules:
 - The viewer must get the FULL news in the video itself — never tell them to go read it elsewhere. Answer in order: KYA hua (what happened), KYU hua (WHY — the reason, never skip it), KAB/KAHAN hua (when/where), KISNE kya kaha/kiya (who said/did what, with quotes where the article has them). Source attribution goes in the description, not as a "go read it there" line.
 - NEVER name the news outlet (Dainik Bhaskar, Patrika, AajTak or any other) anywhere in the script — no "यह खबर X पर छपी है" line and no outlet name at all. The source belongs only in the description, never in the narration.
 - End with a smart CTA: a comment question linked to this story (different wording every time) + a follow appeal.
-- Use ONLY the facts in the news item and article body below. No invented dates, names or numbers. Unconfirmed claims must be marked "कहा जाता है...".
+- Use ONLY the facts in the news item and article body below. No invented dates, names or numbers. Only state confirmed facts — never hedge, never write "कहा जाता है" or any unconfirmed framing; if a claim is unconfirmed, leave it out entirely.
 - One revelation roughly every 10 seconds. No flat encyclopedia tone.
 News item (title, source, published, article body): {news}
 Topic: {topic}
@@ -104,6 +104,10 @@ def qc_script(script):
     low = script.lower()
     if any(p.lower() in low for p in FILLER_PHRASES):
         return False, "script contains filler padding"
+    if contains_hedging(script):
+        return False, ("script contains hedging/unconfirmed framing "
+                        "('कहा जाता है' / 'पुष्टि बाकी है' — banned, "
+                        "Dec 11)")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from verify_news import has_concrete_fact  # noqa: E402
     if not has_concrete_fact(script):
@@ -319,19 +323,21 @@ def _generate_with_qc(draft, news_item, prompt, generator):
         if not (out and out.get("script")):
             continue
         # Same hygiene as generate_script: strip doubled quotes and
-        # any outlet name / attribution line before QC.
+        # any outlet name / attribution line before QC. Hedging
+        # ("कहा जाता है...") is stripped too — banned (Dec 11).
         import os as _os
         import sys as _sys
         _sys.path.insert(0, _os.path.join(_os.path.dirname(
             _os.path.abspath(__file__)), "agents"))
         from script_agent import (  # noqa: E402
             clean_quote_artifacts, strip_source_mentions)
+        from article_body import strip_hedging_sentences  # noqa: E402
         _src = news_item.get("source", "") or ""
-        out["script"] = clean_quote_artifacts(
-            strip_source_mentions(out["script"], [_src]))
+        out["script"] = strip_hedging_sentences(clean_quote_artifacts(
+            strip_source_mentions(out["script"], [_src])))
         if out.get("hook"):
-            out["hook"] = clean_quote_artifacts(
-                strip_source_mentions(out["hook"], [_src]))
+            out["hook"] = strip_hedging_sentences(clean_quote_artifacts(
+                strip_source_mentions(out["hook"], [_src])))
         ok, why = qc_script(out["script"])
         if not ok:
             print(f"[gen] regen {name} script rejected by QC: {why}",
@@ -483,9 +489,9 @@ def deterministic_script(news_item, topic):
     headline. If the composed script is under 600 chars it is
     incomplete, so None is returned too — never padded with filler.
 
-    DEVELOPING stories (not fully confirmed) are framed with
-    "कहा जाता है..." and an explicit not-yet-confirmed line, never
-    presented as confirmed fact.
+    Unconfirmed stories are REJECTED upstream (verify_news marks
+    DEVELOPING unusable) — this writer never hedges: no "कहा जाता
+    है", no "पुष्टि बाकी है", no unconfirmed framing anywhere.
     """
     # The writing itself is Agent 7 (scripts/agents/script_agent.py):
     # every fact used at most once, near-duplicate sentences dropped
@@ -507,11 +513,6 @@ def generate_script(news_item, topic):
     """AI chain (2 rounds), then deterministic news fallback. Returns dict."""
     prompt = SCRIPT_PROMPT.format(news=json.dumps(news_item, ensure_ascii=False),
                                   topic=topic)
-    if news_item.get("verification_status") == "DEVELOPING" or \
-            news_item.get("status") == "DEVELOPING":
-        prompt += ("\nThis story is DEVELOPING (not fully confirmed): "
-                   "frame unconfirmed claims with \"कहा जाता है...\" and "
-                   "never present them as confirmed fact.")
     for round_no in (1, 2):
         for name, fn in (("OpenRouter", _try_openrouter),
                          ("NVIDIA", _try_nvidia),
@@ -525,21 +526,25 @@ def generate_script(news_item, topic):
             if out and out.get("script"):
                 # Hygiene (Problems 1+2): strip doubled quotes and any
                 # outlet name / attribution line before QC — the video
-                # never names its source. Lazy import: script_agent
-                # imports gen_scripts at module level, so a top-level
-                # import here would be a cycle.
+                # never names its source. Hedging ("कहा जाता है...")
+                # is stripped too — banned (Dec 11). Lazy import:
+                # script_agent imports gen_scripts at module level, so
+                # a top-level import here would be a cycle.
                 import os as _os
                 import sys as _sys
                 _sys.path.insert(0, _os.path.join(_os.path.dirname(
                     _os.path.abspath(__file__)), "agents"))
                 from script_agent import (  # noqa: E402
                     clean_quote_artifacts, strip_source_mentions)
+                from article_body import strip_hedging_sentences  # noqa: E402
                 _src = news_item.get("source", "") or ""
-                out["script"] = clean_quote_artifacts(
-                    strip_source_mentions(out["script"], [_src]))
+                out["script"] = strip_hedging_sentences(
+                    clean_quote_artifacts(
+                        strip_source_mentions(out["script"], [_src])))
                 if out.get("hook"):
-                    out["hook"] = clean_quote_artifacts(
-                        strip_source_mentions(out["hook"], [_src]))
+                    out["hook"] = strip_hedging_sentences(
+                        clean_quote_artifacts(
+                            strip_source_mentions(out["hook"], [_src])))
                 ok, why = qc_script(out["script"])
                 if ok:
                     out["source"] = name.lower()
@@ -558,8 +563,9 @@ def generate_script(news_item, topic):
 def load_usable_items(news_path, verified_path):
     """Prefer the verified file; fall back to raw news.json if absent.
 
-    From a verified file only VERIFIED / usable DEVELOPING stories are
-    used — REJECTED / UNVERIFIED / held sensitive stories are skipped.
+    From a verified file only VERIFIED stories are used — DEVELOPING /
+    REJECTED / UNVERIFIED / held sensitive stories are skipped (Dec
+    11: unconfirmed stories are rejected, never hedged into a video).
     Returns (items, source_label).
     """
     if verified_path and os.path.exists(verified_path):
@@ -629,13 +635,21 @@ def main():
               file=sys.stderr)
         raise SystemExit(1)
     # Fill matching bank entries (script:null seeding) with these scripts.
+    # Each draft is stamped with the bank topic id it filled — run.py
+    # pairs draft and topic by this identity (run #16: without it, the
+    # bank order and the drafts order diverged and the video got one
+    # story's script with another story's title). A draft that fills
+    # no bank entry (bank full) keeps bank_topic_id None; run.py then
+    # synthesises its topic from the draft itself.
     for d in drafts:
+        d["bank_topic_id"] = None
         for t in bank.get("topics", []):
             if t.get("slot") == a.slot and not t.get("script"):
                 t.update({"script": d["script"], "hook": d["hook"],
                           "desc_extra": d["desc_extra"],
                           "stock_query": d["stock_query"],
                           "news_url": d["news_url"]})
+                d["bank_topic_id"] = t["id"]
                 break
     with open(a.topics, "w", encoding="utf-8") as f:
         json.dump(bank, f, ensure_ascii=False, indent=2)

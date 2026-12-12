@@ -72,7 +72,28 @@ def script_fingerprint(script):
     return hashlib.sha256(script.encode("utf-8")).hexdigest()[:16]
 
 
-def pick_topic(bank, state, slot, remote=None):
+def pick_paired_topic_draft(bank, state, drafts, slot, remote=None):
+    """Pair ONE draft with its topic — the draft is the single source
+    of truth, never the bank order.
+
+    Run #16 (Dec 11): the title/meta came from the first unposted
+    bank topic (Rohit Sharma ODI future) while the video was built
+    from drafts[0] (Shikhar Mohan / IPL auction) — three stories in
+    one video. The bank and the drafts file have independent
+    orderings: when the bank's slot topics were already filled by an
+    earlier gen_scripts run, fresh drafts never entered the bank, so
+    pick_topic (first unposted bank topic) and drafts[0] (freshest
+    draft) diverged, with no identity check anywhere.
+
+    This pairs by identity instead: a draft's bank_topic_id (stamped
+    by gen_scripts when it fills a bank entry) or its script
+    fingerprint. A draft with no bank entry (bank full) synthesises
+    its topic FROM the draft, so meta/record always match the video.
+    Drafts already posted (by fingerprint) are skipped. Returns
+    (topic, draft) or (None, None) when nothing is usable — the
+    caller falls through to the evergreen fallback, never builds a
+    mismatched video.
+    """
     posted = {p.get("fingerprint") for p in state.get("posts", [])}
     try:
         # Same script under another id, already in the vault (pending,
@@ -81,13 +102,43 @@ def pick_topic(bank, state, slot, remote=None):
     except Exception as e:  # noqa: BLE001
         print(f"[run] WARNING: vault fingerprint check failed: {e}",
               file=sys.stderr)
-    for t in bank.get("topics", []):
-        if t.get("slot") != slot or not t.get("script"):
+    by_id = {t.get("id"): t for t in bank.get("topics", [])}
+    by_fp = {script_fingerprint(t["script"]): t
+             for t in bank.get("topics", []) if t.get("script")}
+    for d in drafts or []:
+        if d.get("slot") and d.get("slot") != slot:
             continue
-        if script_fingerprint(t["script"]) in posted:
+        script = d.get("script") or ""
+        if not script:
             continue
-        return t
-    return None
+        if script_fingerprint(script) in posted:
+            continue
+        topic = None
+        if d.get("bank_topic_id") and d["bank_topic_id"] in by_id:
+            topic = by_id[d["bank_topic_id"]]
+        elif script_fingerprint(script) in by_fp:
+            topic = by_fp[script_fingerprint(script)]
+        if topic is None:
+            # No bank entry for this draft (bank full / filled by an
+            # older run): the draft IS the story — synthesise the
+            # topic from it so title/description/record match the
+            # video exactly.
+            topic = {"id": d.get("topic_id") or f"news-{slot}",
+                     "script": script,
+                     "hook": d.get("hook", ""),
+                     "topic": d.get("stock_query") or d.get("topic")
+                              or "celebrity"}
+        if topic.get("script") and topic["script"] != script:
+            # The stamped bank entry holds a DIFFERENT script than
+            # this draft — never pair them; try the next draft.
+            print(f"[run] ERROR: topic {topic.get('id')} script does "
+                  "not match its draft — skipping, never building a "
+                  "mismatched video", file=sys.stderr)
+            continue
+        topic = dict(topic, script=script,
+                     hook=d.get("hook", topic.get("hook", "")))
+        return topic, d
+    return None, None
 
 
 def _photo_credits(workdir="output/work"):
@@ -365,7 +416,9 @@ def run_slot(slot, dry_run):
                     "output/verified_news.json", "--topics", "topics.json",
                     "--out", "output/drafts.json", "--slot", slot], check=True)
     bank = load_json("topics.json", {"topics": []})
-    topic = pick_topic(bank, state, slot, remote=remote)
+    drafts = load_json("output/drafts.json", {"drafts": []}).get("drafts", [])
+    topic, draft = pick_paired_topic_draft(bank, state, drafts, slot,
+                                           remote=remote)
     if not topic:
         # No news video possible for this slot — fall back to an
         # EVERGREEN records video (Agent 6) instead of failing the
@@ -444,8 +497,15 @@ def run_slot(slot, dry_run):
         return 0
 
     video = f"output/video_{slot.replace(':', '')}.mp4"
+    # The builder gets ONLY the paired draft — never the whole drafts
+    # file (drafts[0] is not necessarily this topic's draft; run #16).
+    # --expect-topic-id makes the builder verify the pairing itself;
+    # a mismatch fails the build, never ships.
+    save_json("output/selected_draft.json",
+              {"slot": slot, "drafts": [draft]})
     subprocess.run([sys.executable, "scripts/newstyle_video.py", "--drafts",
-                    "output/drafts.json", "--slot", slot, "--out", video],
+                    "output/selected_draft.json", "--slot", slot,
+                    "--out", video, "--expect-topic-id", topic["id"]],
                    check=True)
     meta = generate_meta(topic["script"], topic.get("hook", ""),
                          topic.get("topic", topic.get("id", "")), slot,

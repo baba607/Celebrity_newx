@@ -12,6 +12,11 @@ Metadata failure can never block a post.
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from article_body import (  # noqa: E402
+    strip_code_fragments, strip_hedging_sentences)
 
 BRAND_HASHTAG = "#CelebrityNewx"
 CHANNEL = "Celebrity_newx"
@@ -41,12 +46,20 @@ def _keywords(script, topic="", limit=5):
 def deterministic_meta(script, hook="", topic="", slot="06:00",
                        photo_credits=""):
     """Content-extractive fallback — always works, no AI needed."""
-    hook = strip_bare_number_lead(hook)
+    # No hedging anywhere (Dec 11): "कहा जाता है / पुष्टि बाकी है"
+    # is banned from script, title and description alike. A hedged
+    # hook is dropped whole — the title falls back to the generic
+    # line rather than shipping unconfirmed framing. Scraped website
+    # code ("window। page_counter = 1; // ...") is stripped the same
+    # way — it leaked into run #16's description.
+    script = strip_code_fragments(strip_hedging_sentences(script))
+    hook = strip_hedging_sentences(strip_bare_number_lead(hook))
     kws = _keywords(script, topic)
     main = kws[0] if kws else "ताज़ा खबरें"
-    title = f"{main} | {hook[:40].strip()} | {CHANNEL}" if hook else \
-        f"{main} | आज की बड़ी खबर | {CHANNEL}"
-    title = title[:100]
+    title = f"{main} | {_truncate_words(hook, 40)} | {CHANNEL}" if hook \
+        else f"{main} | आज की बड़ी खबर | {CHANNEL}"
+    title = fit_title(title)
+    first_line = script.strip().splitlines()[0] if script.strip() else ""
     first_line = script.strip().splitlines()[0] if script.strip() else ""
     caption = (f"{first_line}\n\n{script.strip()[:220]}…\n\n"
                f"ऐसी ही ताज़ा खबरों के लिए फॉलो करें @{CHANNEL.lower()}")
@@ -151,16 +164,56 @@ def strip_bare_number_lead(text):
     return text
 
 
+MAX_TITLE_CHARS = 90
+
+
+def _truncate_words(text, max_chars):
+    """Cut text at a word boundary, never mid-word: the last complete
+    word that fits is kept, the rest is dropped whole."""
+    t = (text or "").strip()
+    if len(t) <= max_chars:
+        return t
+    cut = t[:max_chars]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.strip()
+
+
+def fit_title(title, max_chars=MAX_TITLE_CHARS):
+    """Cap a title so it never truncates mid-word (Dec 11: the state
+    title ended "रोहित शर्म" — Sharma cut). The " | Celebrity_newx"
+    suffix is kept when present: the body is shortened at a word
+    boundary so the suffix still fits. A person's full name is never
+    cut — a word is kept whole or dropped whole."""
+    t = (title or "").strip()
+    if len(t) <= max_chars:
+        return t
+    suffix = f" | {CHANNEL}"
+    if t.endswith(suffix):
+        body = _truncate_words(t[:-len(suffix)],
+                               max_chars - len(suffix))
+        return f"{body}{suffix}" if body else t
+    return _truncate_words(t, max_chars)
+
+
 def validate_meta(meta, script, topic="", hook=""):
     """One repair attempt: keyword-first title, relevant hashtags, unique set."""
-    title = meta.get("title") or ""
-    if (not title or len(title) > 100
-            or not _has_real_word(title)
+    # No hedging in the final title/caption/description, and the
+    # title never truncates mid-word (Dec 11: "रोहित शर्म").
+    title = strip_hedging_sentences(meta.get("title") or "")
+    if (not title or not _has_real_word(title)
             or any(starts_with_bare_number(seg)
                    for seg in title.split("|"))):
         fb = deterministic_meta(script, hook=strip_bare_number_lead(hook),
                                 topic=topic)
         meta["title"] = fb["title"]
+    else:
+        meta["title"] = title
+    meta["title"] = fit_title(meta["title"])
+    for key in ("caption", "description"):
+        if meta.get(key):
+            meta[key] = strip_code_fragments(
+                strip_hedging_sentences(meta[key]))
     hashtags = meta.get("hashtags") or []
     if BRAND_HASHTAG not in hashtags:
         hashtags.append(BRAND_HASHTAG)

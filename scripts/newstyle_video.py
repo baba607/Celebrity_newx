@@ -13,8 +13,10 @@ Style (replaces the old multi-photo rotation in make_video.py):
 Photo rule (Dec 10 box-office lesson): search ONLY by person/film/
 entity name — never a generic word ("box office", "cricket",
 "bollywood"...). Exactly one photo is used; when no RELEVANT photo
-is found, the video falls back to a plain dark background — a wrong
-photo is worse than no photo.
+is found, an AI cartoon character image from assets/characters/ is
+used instead (Dec 11: a character every time beats a blank dark
+background — the dark background is only the last resort when no
+character image exists). A wrong photo is worse than no photo.
 
 Encoding (Dec 10 run #11 lesson): the output MUST be yuv420p
 TV-range + stereo — a yuvj420p/mono file is rejected by Facebook and
@@ -30,6 +32,10 @@ Usage: .venv/bin/python scripts/newstyle_video.py --drafts
        output/drafts.json --slot 06:00 --out output/video_0600.mp4
 """
 import argparse
+import datetime
+import glob
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -66,6 +72,14 @@ DETAIL_MAX_W = 960
 HEADLINE_SIZE = 76
 HEADLINE_MAX_W = 960
 GAP = 0.30  # silence between narrated sentences
+
+# Bottom safe zone (Dec 11, run #16): the bottom ~25% of the frame
+# (y > 1440 of 1920) is platform UI territory — channel handle,
+# caption bar, like/comment buttons cover anything there. ALL text
+# must sit above it: headline at the top, detail immediately below
+# it. A short story leaves the bottom empty (photo showing) rather
+# than centring text into the covered zone.
+SAFE_BOTTOM = 1440
 
 BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -166,6 +180,49 @@ def resolve_photo(query, workdir):
     return None, ""
 
 
+# AI character images for the no-photo fallback (Dec 11: Anil prefers
+# an AI character image every time over a blank dark background —
+# celebrity photo first, else a cartoon boy/girl or any character,
+# never the celebrity's likeness). Cartoon illustrations in
+# assets/characters/, 1080x1920-ish, no real person.
+CHARACTER_DIR = os.path.join(ROOT, "assets", "characters")
+
+
+def fallback_character(slot="06:00"):
+    """One AI cartoon character image, rotating by day+slot so
+    consecutive videos differ. Returns the path, or None when no
+    character image exists (the dark background is the last resort).
+    """
+    files = sorted(
+        glob.glob(os.path.join(CHARACTER_DIR, "*.webp"))
+        + glob.glob(os.path.join(CHARACTER_DIR, "*.jpg"))
+        + glob.glob(os.path.join(CHARACTER_DIR, "*.png")))
+    if not files:
+        return None
+    day = datetime.date.today().isoformat()
+    h = int(hashlib.md5(f"{day}-{slot}".encode()).hexdigest(), 16)
+    return files[h % len(files)]
+
+
+def resolve_background(query, workdir, slot="06:00"):
+    """Background for the video: the one relevant photo, else an AI
+    character image, else the plain dark background. Returns
+    (path, credit, source) with source in ("photo", "character",
+    "dark"). The dark gradient + gold headline + white detail go on
+    top of whichever background is used."""
+    photo_path, credit = resolve_photo(query, workdir)
+    if photo_path:
+        return photo_path, credit, "photo"
+    char = fallback_character(slot)
+    if char:
+        print(f"[newstyle] no photo — AI character fallback: "
+              f"{os.path.basename(char)}")
+        return char, "", "character"
+    print("[newstyle] no photo and no character image — dark background")
+    return render_dark_background(
+        os.path.join(workdir, "dark_bg.png")), "", "dark"
+
+
 def render_dark_background(path):
     """Plain dark background for the no-photo fallback: vertical
     charcoal gradient with a soft centre glow. No face, no photo,
@@ -209,7 +266,11 @@ def build_pages(detail_sentences, headline):
 
 def render_page(detail_lines, headline):
     """1080x1920 transparent PNG: gold headline in a dark pill on top,
-    white detail lines bottom-anchored in the dark lower zone."""
+    white detail lines TOP-ALIGNED immediately below the pill (Dec 11:
+    the old bottom-anchored detail left a big empty gap in the middle
+    and ran under the platform UI at the bottom). No text may extend
+    below SAFE_BOTTOM (y=1440) — a short story leaves the bottom
+    empty (photo showing) instead."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     hl_lines = wrap(draw, headline, HEADLINE_SIZE, HEADLINE_MAX_W, bold=True)
@@ -226,13 +287,21 @@ def render_page(detail_lines, headline):
                    bold=True, stroke=2, stroke_fill=(0, 0, 0))
         y += lh
     line_h = 80
-    y = H - 150 - len(detail_lines) * line_h
+    # Top-aligned: detail starts right below the headline pill and
+    # runs down — never bottom-anchored into the covered zone.
+    y = pill_y1 + 48
     for line in detail_lines:
         lw = text_width(draw, line, DETAIL_SIZE, bold=True)
         draw_mixed(draw, ((W - lw) // 2, y), line, DETAIL_SIZE, WHITE,
                    bold=True, stroke=2, stroke_fill=(0, 0, 0))
         y += line_h
     return img
+
+
+def text_bounds(img):
+    """Bounding box (x0, y0, x1, y1) of the non-transparent pixels in
+    a rendered page — the text extent. None when the page is empty."""
+    return img.getbbox()
 
 
 def render_gradient():
@@ -355,7 +424,14 @@ def build_newstyle_video(detail_sentences, headline, photo_path, out_mp4,
     page_imgs = []
     for i, (_, lines) in enumerate(pages):
         p = os.path.join(workdir, f"page{i}.png")
-        render_page(lines, headline).save(p)
+        rendered = render_page(lines, headline)
+        bounds = text_bounds(rendered)
+        if bounds and bounds[3] > SAFE_BOTTOM:
+            raise SystemExit(
+                f"[layout] FAIL: page {i} text extends to y={bounds[3]} "
+                f"> SAFE_BOTTOM {SAFE_BOTTOM} — text would run under "
+                "the platform UI")
+        rendered.save(p)
         page_imgs.append(p)
     render_gradient().save(os.path.join(workdir, "gradient.png"))
 
@@ -461,6 +537,27 @@ def build_newstyle_video(detail_sentences, headline, photo_path, out_mp4,
     return out_mp4
 
 
+def select_draft(drafts_path, expect_topic_id=None):
+    """The draft to build from a drafts file. Without an expected id
+    it is drafts[0]; with one, the draft whose bank_topic_id or
+    topic_id matches it — anything else is a story mismatch (run #16:
+    a Rohit title on a Shikhar video) and fails the build, never
+    ships."""
+    with open(drafts_path, encoding="utf-8") as f:
+        drafts = json.load(f).get("drafts", [])
+    if not drafts:
+        raise SystemExit("No drafts in drafts file")
+    if expect_topic_id:
+        for d in drafts:
+            if d.get("bank_topic_id") == expect_topic_id or \
+                    d.get("topic_id") == expect_topic_id:
+                return d
+        raise SystemExit(
+            f"[newstyle] FAIL: no draft for topic {expect_topic_id} — "
+            "refusing to build a mismatched video")
+    return drafts[0]
+
+
 def main():
     ap = argparse.ArgumentParser(description="Build 1080x1920 Hindi "
                                  "news video (new one-photo style).")
@@ -468,6 +565,10 @@ def main():
     ap.add_argument("--drafts", default="")
     ap.add_argument("--script", default="")
     ap.add_argument("--topic", default="")
+    ap.add_argument("--expect-topic-id", default="",
+                    help="Bank topic id the selected draft must belong "
+                         "to — a mismatch fails the build (run #16: "
+                         "Rohit title on a Shikhar video)")
     ap.add_argument("--image-query", default="",
                     help="Person/film name to search Commons for "
                          "(default: entity extracted from the script; "
@@ -481,7 +582,14 @@ def main():
     ap.add_argument("--workdir", default="output/work")
     args = ap.parse_args()
 
-    script, hook, topic = load_script(args)
+    if args.drafts:
+        # The draft is selected by identity, never by position:
+        # drafts[0] is not necessarily this topic's draft (run #16).
+        d = select_draft(args.drafts, args.expect_topic_id or None)
+        script, hook, topic = (d["script"], d.get("hook", ""),
+                               args.topic or "celebrity")
+    else:
+        script, hook, topic = load_script(args)
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     os.makedirs(args.workdir, exist_ok=True)
     all_sents = split_script_sentences(script)
@@ -501,7 +609,12 @@ def main():
         detail = detail[1:]
     query = resolve_image_query(script, hook, topic,
                                 args.image_query or None)
-    photo_path, credit = resolve_photo(query, args.workdir)
+    # Photo first; no photo -> AI character image; no character ->
+    # dark background (Dec 11: a character image every time the
+    # celebrity photo is missing, so the video looks made with
+    # effort, never blank when a character exists).
+    photo_path, credit, _source = resolve_background(
+        query, args.workdir, args.slot)
     if credit:
         # Photo credit goes in the video DESCRIPTION only — never on
         # screen. Persisted as a sidecar so run.py can append it.

@@ -62,8 +62,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from article_body import (  # noqa: E402
-    find_quote_sentences, find_reason_sentences, has_body_facts,
-    split_sentences,
+    contains_hedging, find_quote_sentences, find_reason_sentences,
+    has_body_facts, split_sentences, strip_hedging_sentences,
 )
 from gen_scripts import (  # noqa: E402
     FILLER_PHRASES, _split_clauses, clean_title, hindi_date,
@@ -377,9 +377,13 @@ def extract_slots(news_item):
         # Source-attribution and filler sentences are not facts: they
         # must never become KYA/KYU/quote material (Dec 11: "India TV
         # Hindi की खबर के मुताबिक" and "चर्चा में है / अलग-अलग राय"
-        # filler became the whole video).
+        # filler became the whole video). Hedging sentences ("कहा
+        # जाता है...") are banned too (Dec 11): an unconfirmed story
+        # is REJECTED upstream, never hedged into a script.
         low = sent.lower()
         if any(p in low for p in _SOURCE_ATTRIBUTION_PATTERNS):
+            continue
+        if contains_hedging(sent):
             continue
         if any(p.lower() in low for p in FILLER_PHRASES):
             continue
@@ -701,8 +705,6 @@ def write_script_deterministic(news_item, topic):
         return None
     title = slots["title"]
     source = (news_item.get("source") or "").strip()
-    developing = news_item.get("verification_status") == "DEVELOPING" or \
-        news_item.get("status") == "DEVELOPING"
     # Hook = curiosity gap (2026-12-08 feedback: the old hook was the
     # headline restated and the video's start was boring). Built from
     # the biggest number in the facts + the entity, withholding the
@@ -770,10 +772,10 @@ def write_script_deterministic(news_item, topic):
     # stays only in desc_extra / description metadata below. The
     # story's date already rides in the KAB/KAHAN slot when the
     # article states one; no date line is invented to replace it.
-    if developing:
-        # DEVELOPING framing as a plain fact only — no outlet, no
-        # "इसे चर्चा में चल रही खबर के तौर पर सुनिए" filler tail.
-        parts.append("कहा जाता है कि इस खबर की पूरी पुष्टि अभी बाकी है।")
+    # NO hedging either (Dec 11): "कहा जाता है / पुष्टि बाकी है" is
+    # banned — an unconfirmed story is REJECTED upstream, never
+    # hedged into a video. A hedging line here would fail the final
+    # gates below and skip the story.
     outro = pick_outro(title, extract_entity(title, slots["body"]))
     script = hook + "\n" + " ".join(parts) + "\n" + outro
     # Hygiene (Problems 1+2): strip doubled-quote junk and any outlet
@@ -788,6 +790,14 @@ def write_script_deterministic(news_item, topic):
     low = script.lower()
     if any(p.lower() in low for p in FILLER_PHRASES):
         print(f"[script] skipping filler-padded story: "
+              f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
+        return None
+    # No hedging (Dec 11): "कहा जाता है / पुष्टि बाकी है" is banned —
+    # an unconfirmed story is REJECTED upstream, never hedged into a
+    # video. A hedging line surviving to here skips the story.
+    if contains_hedging(script):
+        print(f"[script] skipping hedged story (unconfirmed framing — "
+              f"verify once or reject, never hedge): "
               f"{news_item.get('title', '')[:60]!r}", file=sys.stderr)
         return None
     sys.path.insert(0, os.path.dirname(os.path.dirname(
@@ -917,6 +927,11 @@ def validate_script(script, news_item):
     for pat in _SOURCE_ATTRIBUTION_PATTERNS:
         if pat in script.lower():
             issues.append(f"source-attribution phrase in script: {pat}")
+    # (i) No hedging — "कहा जाता है / पुष्टि बाकी है / चर्चा में है"
+    # is banned (Dec 11): an unconfirmed story is REJECTED upstream,
+    # never hedged into a video.
+    if contains_hedging(script):
+        issues.append("hedging/unconfirmed framing in script")
     return issues
 
 
@@ -937,7 +952,7 @@ HARD RULES — breaking any of these fails the script:
 - Every fact used at most ONCE. Never say the same thing twice in different words. If two sentences would share the same nouns and the same event, keep only one.
 - No sentence may restate the previous sentence or the hook.
 - script: Devanagari Hindi, 600-1250 characters.
-- Use ONLY the facts below. No invented dates, names or numbers. Unconfirmed claims must be marked "कहा जाता है...".
+- Use ONLY the facts below. No invented dates, names or numbers. Only state facts that are confirmed in the news item — never hedge, never write "कहा जाता है" or any unconfirmed framing; if a claim is unconfirmed, leave it out entirely.
 - NEVER name the news outlet (Dainik Bhaskar, Patrika, AajTak or any other) anywhere in the script, and never write a "यह खबर X पर छपी है" line. The source belongs only in the description, never in the narration.
 - No filler: no "सोशल मीडिया पर अलग-अलग राय", no "पूरी सच्चाई अभी बाकी है", no generic lines.
 
@@ -966,11 +981,6 @@ def generate_ai_script(news_item, topic):
     )
     prompt = SCRIPT_AGENT_PROMPT.format(
         news=json.dumps(news_item, ensure_ascii=False))
-    if news_item.get("verification_status") == "DEVELOPING" or \
-            news_item.get("status") == "DEVELOPING":
-        prompt += ("\nThis story is DEVELOPING (not fully confirmed): "
-                   "frame unconfirmed claims with \"कहा जाता है...\" and "
-                   "never present them as confirmed fact.")
     for name, fn in (("openrouter", _try_openrouter),
                      ("nvidia", _try_nvidia),
                      ("cloudflare", _try_cloudflare),
@@ -984,14 +994,15 @@ def generate_ai_script(news_item, topic):
             continue
         # Hygiene (Problems 1+2) before validation: strip doubled
         # quotes and any outlet name / attribution line, so a draft
-        # that names its source is cleaned instead of shipped.
+        # that names its source is cleaned instead of shipped. Hedging
+        # ("कहा जाता है...") is stripped too — it is banned (Dec 11).
         source = news_item.get("source", "") or ""
-        script = clean_quote_artifacts(
-            strip_source_mentions(out["script"], [source]))
+        script = strip_hedging_sentences(clean_quote_artifacts(
+            strip_source_mentions(out["script"], [source])))
         out["script"] = script
         if out.get("hook"):
-            out["hook"] = clean_quote_artifacts(
-                strip_source_mentions(out["hook"], [source]))
+            out["hook"] = strip_hedging_sentences(clean_quote_artifacts(
+                strip_source_mentions(out["hook"], [source])))
         issues = validate_script(script, news_item)
         if issues:
             print(f"[script] AI {name} draft rejected by validation: "

@@ -49,6 +49,41 @@ QUOTE_MARKERS = (
     "ने कहा कि", "बताया कि",
 )
 
+# Hedging / unconfirmed framing — BANNED from every script, title and
+# description (Anil, Dec 11 — supersedes the old balanced DEVELOPING
+# framing). Verify once; if a story checks out, state it directly as
+# fact; if it cannot be verified, REJECT the story — never hedge it
+# into a video with "कहा जाता है..." or any of these.
+HEDGE_PHRASES = (
+    "कहा जाता है",
+    "पुष्टि अभी बाकी", "पुष्टि बाकी",
+    "पूरी पुष्टि अभी", "पूरी पुष्टि बाकी",
+    "चर्चा में है", "चर्चा में चल रही",
+    "अटकलें", "अटकल",
+    "अपुष्ट",
+    "पक्की खबर नहीं",
+    "पूरी सच्चाई अभी सामने आनी बाकी",
+)
+
+
+def contains_hedging(text):
+    """True when the text carries any unconfirmed framing."""
+    low = (text or "").lower()
+    return any(p.lower() in low for p in HEDGE_PHRASES)
+
+
+def strip_hedging_sentences(text):
+    """Drop every sentence carrying unconfirmed framing. Line
+    structure is preserved (one sentence per line is kept as-is)."""
+    out = []
+    for line in (text or "").splitlines():
+        sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", line)
+                 if s.strip()]
+        kept = [s for s in sents if not contains_hedging(s)]
+        if kept:
+            out.append(" ".join(kept))
+    return "\n".join(out)
+
 
 def is_google_news_url(url):
     """Google News CBMi links cannot be resolved to the publisher
@@ -229,6 +264,10 @@ _JUNK_PATTERNS = (
     "originally appeared on", "gmt on", "on all four days",
     "give us your views", "share your views on our",
     "live coverage will be available", "tv and streaming options",
+    "turn on notifications", "stay up to date",
+    "enable notifications", "allow notifications",
+    "download our app", "install our app",
+    "sign up for our newsletter", "subscribe to our newsletter",
 )
 
 # Related-article sidebar leads glued onto a sentence ("MORE: Are
@@ -238,7 +277,65 @@ _SIDEBAR_LEAD_RE = re.compile(
     r"^\s*(more|read more|also read|read also|related)\s*:", re.I)
 
 
+# Scraped website code, never prose: JS/CSS fragments that leaked
+# into run #16's description ("window। page_counter = 1; // infinte
+# scroll arti…") and into an earlier script
+# ("ArticleDetail_btn__kyzpi{padding:5px 25px 0;display:inline-flex..."
+# ). A sentence carrying any of these is dropped, whatever language
+# it is in — code markers never appear in real news prose.
+_CODE_MARKERS = (
+    "=", "//", "{", "}", "page_counter", "window।", "function(",
+    "infinte", "btn__", "padding:", "display:", "border-radius",
+    "text-transform", "align-items", "min-height", "color:#",
+    "background:", "font-size", "scroll arti",
+)
+
+
+def is_code_fragment(sentence):
+    """True when the sentence is scraped website code, not prose."""
+    low = (sentence or "").lower()
+    return any(m in low for m in _CODE_MARKERS)
+
+
+def _cut_code_leak_at_ellipsis(text):
+    """Cut a scraped JS/CSS leak at the ellipsis that truncates it.
+
+    Dec 11: a real sentence is glued after the truncated leak
+    ("page_counter = 1; // infinte scroll arti… भारत ने मैच जीता।").
+    Without the cut, the whole unit is dropped as code and the real
+    sentence is lost with it; with it, the leak is dropped and the
+    real sentence survives.
+    """
+    return re.sub(r"(?:=|//|\{|page_counter|window|btn__|padding:)"
+                  r"[^।.!?\n…]*?(?:…|\.\.\.)\s+", "। ", text or "")
+
+
+def strip_code_fragments(text):
+    """Drop every sentence carrying a code marker.
+
+    A real sentence glued after a truncated leak survives (the leak
+    is cut at its ellipsis first); a scraped JS word glued to the
+    end of a real sentence ("...असलियत window।") is stripped and
+    the sentence kept.
+    """
+    out = []
+    for line in (text or "").splitlines():
+        line = _cut_code_leak_at_ellipsis(line)
+        sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", line)
+                 if s.strip()]
+        kept = []
+        for s in sents:
+            s = re.sub(r"\s+window$", "", s, flags=re.IGNORECASE)
+            if not is_code_fragment(s):
+                kept.append(s)
+        if kept:
+            out.append(" ".join(kept))
+    return "\n".join(out)
+
+
 def _is_junk_sentence(sentence):
+    if is_code_fragment(sentence):
+        return True
     low = sentence.lower()
     if any(p in low for p in _JUNK_PATTERNS):
         return True
@@ -296,6 +393,9 @@ def split_sentences(text):
     text = re.sub(r"(?:\.\.\.|…)['’”\"]?\s+(तभी|इसके बाद|इसी दौरान|"
                   r"फिर|इस बीच|इसी बीच|इसके अलावा)",
                   r"। \1", text)
+    # Dec 11: scraped JS/CSS leak truncated by an ellipsis with a real
+    # sentence glued after it — cut at the ellipsis (shared helper).
+    text = _cut_code_leak_at_ellipsis(text)
     out = []
     protected = text.replace("...", "\u0001")
     for part in re.split(r"[।.!?]+\s*", protected):
@@ -304,6 +404,9 @@ def split_sentences(text):
         if len(s) < 15 or s in out:
             continue
         s = _strip_junk_prefix(s)
+        # Dec 11: scraped JS word glued to the end of a real sentence
+        # ("...असलियत window।") — strip the word, keep the sentence.
+        s = re.sub(r"\s+window$", "", s, flags=re.IGNORECASE)
         if len(s) >= 15 and s not in out and not _is_junk_sentence(s):
             out.append(s)
     return out
