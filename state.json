@@ -133,6 +133,20 @@
       },
       "fingerprint": "99b9d3adbcdadbb8",
       "failed_required": []
+    },
+    {
+      "topic_id": "tollywood-1500-04",
+      "slot": "15:00",
+      "title": "tollywood | Africa — India vs South के साथ ऐसा क्यों | Celebrity_newx",
+      "status": {
+        "youtube": "Tr9edyNf7f8",
+        "facebook": "1613852847454716",
+        "instagram": "18107406443376333",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "7ac40905d598fccb",
+      "failed_required": []
     }
   ]
 }
