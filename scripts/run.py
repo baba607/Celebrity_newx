@@ -12,6 +12,7 @@ Failure honesty: any YT/FB/IG failure = exit 1 and recorded in state.json.
 Never report success from a green run alone.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -290,6 +291,43 @@ def _prebuilt_prior_results(state, topic_id):
     return prior
 
 
+def _today_ist():
+    """Today's date in Asia/Kolkata (the channel's timezone), so a
+    marker stamped late-evening IST is not judged by UTC's date."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    except Exception:  # noqa: BLE001 - tzdata missing: local date
+        return datetime.date.today()
+
+
+def post_now_is_fresh(spec, marker, today=None):
+    """True only when the post_now marker is from TODAY (Dec 14: a
+    stale Dec 10 Ronaldo marker was copied as if it were the fresh
+    sample). The spec's own date/created_at stamp decides when
+    present — file mtime is meaningless after a fresh CI checkout —
+    otherwise the marker file's mtime (IST) must be today. A stale
+    or future-dated marker is refused, never posted as new."""
+    today = today or _today_ist()
+    stamp = (spec or {}).get("date") or (spec or {}).get("created_at") \
+        or (spec or {}).get("created") or ""
+    if stamp:
+        try:
+            return datetime.date.fromisoformat(str(stamp)[:10]) == today
+        except ValueError:
+            return False
+    try:
+        from zoneinfo import ZoneInfo
+        mtime = datetime.datetime.fromtimestamp(
+            os.path.getmtime(marker), ZoneInfo("Asia/Kolkata")).date()
+    except Exception:  # noqa: BLE001
+        try:
+            mtime = datetime.date.fromtimestamp(os.path.getmtime(marker))
+        except OSError:
+            return False
+    return mtime == today
+
+
 def post_prebuilt(state, slot, dry_run):
     """Post a ready-made video from output/post_now.json, if present.
 
@@ -307,6 +345,16 @@ def post_prebuilt(state, slot, dry_run):
     if not os.path.exists(marker):
         return None
     spec = load_json(marker, {})
+    if not post_now_is_fresh(spec, marker):
+        # Stale marker (Dec 14): IGNORE it and build fresh — a prebuilt
+        # from an earlier day must never be presented/posted as new.
+        # The marker file is left in place for a human to inspect.
+        print(f"[run] WARNING: post_now marker is not from today "
+              f"({spec.get('date') or spec.get('created_at') or 'undated, old file'})"
+              f" — ignoring stale prebuilt "
+              f"{spec.get('topic_id', '?')!r}, building fresh",
+              file=sys.stderr)
+        return None
     video = spec.get("video", "")
     topic_id = spec.get("topic_id", "prebuilt")
     meta = spec.get("meta") or {}
@@ -383,42 +431,72 @@ def run_slot(slot, dry_run):
         return prebuilt
 
     # Fresh news -> agent pipeline (trend -> research -> verify + SEO)
-    # -> scripts for this slot. The pipeline NEVER blocks the slot:
-    # if it fails, fall back to the old verify_news.py path.
-    subprocess.run([sys.executable, "scripts/fetch_news.py", "--config",
-                    "config/topics.yaml", "--out", "output/news.json",
-                    "--run", slot], check=True)
-    pipeline = subprocess.run([sys.executable, "-m", "scripts.agents.pipeline",
-                               "--news", "output/news.json",
-                               "--out", "output/pipeline.json",
-                               "--verified-out", "output/verified_news.json",
-                               "--config", "config/topics.yaml"])
-    if pipeline.returncode == 0 and os.path.exists("output/verified_news.json"):
-        print("[run] agent pipeline OK — trend/research/verify+SEO done, "
-              "skipping standalone verify_news.py")
-        verify = None
+    # -> scripts for this slot. NO news step may kill the slot: any
+    # failure (fetch down, 0 verified stories, gen_scripts error)
+    # falls through to the evergreen-records fallback below, loudly
+    # logged — never a dead slot, never filler. Runs #22/#23
+    # (Dec 13): gen_scripts exited 1 on 0 verified stories and
+    # check=True killed the slot before evergreen was reached; no
+    # video at all. Anil's rule: evergreen instead of nothing.
+    topic, draft = None, None
+    fetch = subprocess.run([sys.executable, "scripts/fetch_news.py",
+                            "--config", "config/topics.yaml",
+                            "--out", "output/news.json",
+                            "--run", slot])
+    if fetch.returncode != 0:
+        # news.json would be stale or missing — never build today's
+        # video from it. Skip the news path entirely.
+        print(f"[run] WARNING: fetch_news.py failed (exit "
+              f"{fetch.returncode}) — skipping news, evergreen "
+              "fallback for this slot", file=sys.stderr)
     else:
-        print("[run] WARNING: agent pipeline failed — falling back to "
-              "verify_news.py", file=sys.stderr)
-        verify = subprocess.run([sys.executable, "scripts/verify_news.py",
-                                 "--news", "output/news.json",
-                                 "--out", "output/verified_news.json",
-                                 "--report-json", "output/report.json",
-                                 "--report-md", "output/report.md",
-                                 "--config", "config/topics.yaml"])
-    if verify is not None and verify.returncode != 0:
-        # Verification failed (not "no usable story"): fall back to raw
-        # news so one broken step does not kill the whole slot.
-        print("[run] WARNING: verify_news.py failed — falling back to "
-              "raw news.json for this slot", file=sys.stderr)
-    subprocess.run([sys.executable, "scripts/gen_scripts.py", "--news",
-                    "output/news.json", "--verified",
-                    "output/verified_news.json", "--topics", "topics.json",
-                    "--out", "output/drafts.json", "--slot", slot], check=True)
-    bank = load_json("topics.json", {"topics": []})
-    drafts = load_json("output/drafts.json", {"drafts": []}).get("drafts", [])
-    topic, draft = pick_paired_topic_draft(bank, state, drafts, slot,
-                                           remote=remote)
+        # The agent pipeline NEVER blocks the slot: if it fails,
+        # fall back to the old verify_news.py path.
+        pipeline = subprocess.run(
+            [sys.executable, "-m", "scripts.agents.pipeline",
+             "--news", "output/news.json",
+             "--out", "output/pipeline.json",
+             "--verified-out", "output/verified_news.json",
+             "--config", "config/topics.yaml"])
+        if pipeline.returncode == 0 and os.path.exists(
+                "output/verified_news.json"):
+            print("[run] agent pipeline OK — trend/research/verify+SEO "
+                  "done, skipping standalone verify_news.py")
+            verify = None
+        else:
+            print("[run] WARNING: agent pipeline failed — falling back "
+                  "to verify_news.py", file=sys.stderr)
+            verify = subprocess.run(
+                [sys.executable, "scripts/verify_news.py",
+                 "--news", "output/news.json",
+                 "--out", "output/verified_news.json",
+                 "--report-json", "output/report.json",
+                 "--report-md", "output/report.md",
+                 "--config", "config/topics.yaml"])
+        if verify is not None and verify.returncode != 0:
+            # Verification failed (not "no usable story"): fall back
+            # to raw news so one broken step does not kill the slot.
+            print("[run] WARNING: verify_news.py failed — falling back "
+                  "to raw news.json for this slot", file=sys.stderr)
+        gen = subprocess.run([sys.executable, "scripts/gen_scripts.py",
+                              "--news", "output/news.json",
+                              "--verified", "output/verified_news.json",
+                              "--topics", "topics.json",
+                              "--out", "output/drafts.json",
+                              "--slot", slot])
+        if gen.returncode != 0:
+            # Treat drafts as empty — NEVER load a stale drafts.json
+            # left by an earlier run.
+            print(f"[run] WARNING: gen_scripts.py failed (exit "
+                  f"{gen.returncode}) — no news drafts, evergreen "
+                  "fallback for this slot", file=sys.stderr)
+            drafts = []
+        else:
+            drafts = load_json("output/drafts.json",
+                               {"drafts": []}).get("drafts", [])
+        bank = load_json("topics.json", {"topics": []})
+        topic, draft = pick_paired_topic_draft(bank, state, drafts,
+                                               slot, remote=remote)
     if not topic:
         # No news video possible for this slot — fall back to an
         # EVERGREEN records video (Agent 6) instead of failing the

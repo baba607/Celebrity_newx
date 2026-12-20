@@ -66,6 +66,67 @@ HEDGE_PHRASES = (
 )
 
 
+# --- abbreviation-aware sentence splitting (Dec 14) -------------------
+# "पी. जयराज" / "P. Jairaj" / "डॉ. शर्मा": the period after an initial
+# or title abbreviation is NOT a sentence end. The naive splitter cut
+# the Dec 14 evergreen headline to "70 साल — पी." and fed TTS/detail
+# lines the same fragments. Abbreviation periods (and decimal points
+# like 9.58) are protected before splitting and restored after.
+_ABBREV_DOT = "\u0003"
+_DEV_ABBREVS = {"डॉ", "श्री", "प्रो", "पं", "कु", "मो", "मु", "सौ",
+                "चौ", "स्व", "पू", "मा"}
+# Single-base-letter words that END Hindi sentences — never protect.
+_DEV_SENTENCE_ENDERS = {"है", "हैं", "था", "थी", "थे", "हो", "न", "ना",
+                        "तो", "भी", "ही", "या", "वे", "ये", "वो", "जो"}
+_LATIN_ABBREVS = {"mr", "mrs", "ms", "dr", "st", "sr", "jr", "prof",
+                  "vs", "etc", "eg", "ie", "no", "fig", "approx"}
+# Devanagari combining marks (matras, virama, nukta, anusvara...) —
+# a token with ONE base letter ("पी" = प + ी) is an initial.
+_DEV_COMBINING = set(range(0x0900, 0x0904)) | set(range(0x093A, 0x094E)) \
+    | {0x094D, 0x0951, 0x0952, 0x0953, 0x0954, 0x0962, 0x0963, 0x0902,
+       0x0903, 0x093C}
+
+
+def _is_abbrev_token(token):
+    if not token:
+        return False
+    if token.isascii():
+        return len(token) == 1 or token.lower() in _LATIN_ABBREVS
+    if token in _DEV_ABBREVS:
+        return True
+    if token in _DEV_SENTENCE_ENDERS:
+        return False
+    base = [c for c in token if ord(c) not in _DEV_COMBINING]
+    return len(base) == 1
+
+
+def protect_abbreviations(text):
+    """Replace abbreviation/decimal periods with a placeholder so a
+    sentence splitter cannot cut there. Restore with
+    restore_abbreviations()."""
+    text = re.sub(r"(\d)\.(\d)", r"\1" + _ABBREV_DOT + r"\2", text or "")
+
+    def _sub(m):
+        token = m.group(1)
+        return token + _ABBREV_DOT if _is_abbrev_token(token) else m.group(0)
+    return re.sub(r"([A-Za-z\u0900-\u097F]+)\.(?=\s|$)", _sub, text)
+
+
+def restore_abbreviations(text):
+    return (text or "").replace(_ABBREV_DOT, ".")
+
+
+def split_script_sentences(text):
+    """Split a script into sentences, keeping terminal punctuation.
+    Abbreviation-aware: "70 साल — पी. जयराज ने ये कैसे कर दिखाया? अगली
+    पंक्ति।" is TWO sentences, never "70 साल — पी." + fragment. This is
+    THE splitter for headlines, detail lines and TTS sentences."""
+    protected = protect_abbreviations((text or "").strip())
+    parts = [restore_abbreviations(s).strip()
+             for s in re.split(r"(?<=[।.!?])\s+", protected)]
+    return [s for s in parts if s]
+
+
 def contains_hedging(text):
     """True when the text carries any unconfirmed framing."""
     low = (text or "").lower()
@@ -77,8 +138,7 @@ def strip_hedging_sentences(text):
     structure is preserved (one sentence per line is kept as-is)."""
     out = []
     for line in (text or "").splitlines():
-        sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", line)
-                 if s.strip()]
+        sents = split_script_sentences(line)
         kept = [s for s in sents if not contains_hedging(s)]
         if kept:
             out.append(" ".join(kept))
@@ -321,8 +381,7 @@ def strip_code_fragments(text):
     out = []
     for line in (text or "").splitlines():
         line = _cut_code_leak_at_ellipsis(line)
-        sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", line)
-                 if s.strip()]
+        sents = split_script_sentences(line)
         kept = []
         for s in sents:
             s = re.sub(r"\s+window$", "", s, flags=re.IGNORECASE)
@@ -397,9 +456,10 @@ def split_sentences(text):
     # sentence glued after it — cut at the ellipsis (shared helper).
     text = _cut_code_leak_at_ellipsis(text)
     out = []
-    protected = text.replace("...", "\u0001")
+    protected = protect_abbreviations(text.replace("...", "\u0001"))
     for part in re.split(r"[।.!?]+\s*", protected):
-        s = re.sub(r"\s+", " ", part.replace("\u0001", "..."))
+        s = re.sub(r"\s+", " ",
+                   restore_abbreviations(part.replace("\u0001", "...")))
         s = s.strip(" .।, '\"‘’“”")
         if len(s) < 15 or s in out:
             continue

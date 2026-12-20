@@ -21,7 +21,33 @@ from article_body import (  # noqa: E402
 BRAND_HASHTAG = "#CelebrityNewx"
 CHANNEL = "Celebrity_newx"
 
-STOP = set("और का की के को से में ने पर है हैं था थी थे यह वह जो तो भी न ही यह एक".split())
+# Lowercase generic category/bucket words — never a title prefix
+# (Dec 14: "bollywood | 70 साल — पी. जयराज..." shipped). The title is
+# the hook + " | Celebrity_newx", nothing before it.
+GENERIC_TITLE_PREFIXES = {
+    "bollywood", "tollywood", "hollywood", "cricket", "celebrity",
+    "sports", "news", "wwe", "football", "hockey", "olympic",
+    "records", "record", "box_office", "box office",
+    "cricket_records", "cricket_match", "bollywood_records",
+    "bollywood_release", "wwe_records", "wwe_return",
+    # Evergreen record categories are internal labels, never a tag or
+    # hashtag (Dec 14 sample shipped "#indian" as its only topic tag).
+    "indian", "asian", "world", "evergreen",
+}
+
+
+def strip_generic_title_prefix(title):
+    """Drop a leading generic category segment ("bollywood | ...")."""
+    t = (title or "").strip()
+    while "|" in t:
+        head, rest = t.split("|", 1)
+        if head.strip().lower() in GENERIC_TITLE_PREFIXES and rest.strip():
+            t = rest.strip()
+        else:
+            break
+    return t
+
+STOP = set("और का की के को से में ने पर है हैं था थी थे यह वह जो तो भी न ही एक माना जाता किया कर दिखाया कैसे यही वजह आज".split())
 
 
 def _keywords(script, topic="", limit=5):
@@ -38,9 +64,46 @@ def _keywords(script, topic="", limit=5):
             out.append(w)
         if len(out) >= limit:
             break
-    if topic and topic not in out:
+    if (topic and topic not in out
+            and topic.strip().lower() not in GENERIC_TITLE_PREFIXES):
         out.insert(0, topic)
     return out
+
+
+def _hashtags(script, kws, limit=6):
+    """Topic hashtags from this script only: adjacent name/event
+    bigrams first ("#नीरजचोपड़ा", "#टोक्योओलंपिक" — single words like
+    "#मीटर" are useless), then single keywords, brand last.
+    Dec 14: a double-escaped regex stripped every Hindi hashtag,
+    leaving only "#indian" + brand."""
+    # Adjacent in the text itself (single space), so "(भारत)" after a
+    # name never glues into a fake bigram like "#चोपड़ाभारत".
+    found = re.findall(
+        r"([\u0900-\u097Fa-zA-Z]{3,}) ([\u0900-\u097Fa-zA-Z]{3,})",
+        script)
+    pairs = {}
+    for a, b in found:
+        if a in STOP or b in STOP:
+            continue
+        pairs[(a, b)] = pairs.get((a, b), 0) + 1
+    ranked = sorted(pairs, key=lambda p: -pairs[p])
+    out = []
+    for a, b in ranked:
+        if pairs[(a, b)] < 2:
+            break
+        out.append(f"#{a}{b}")
+        if len(out) >= 3:
+            break
+    for k in kws:
+        if k in _TITLE_NUMBER_UNITS:
+            continue  # "#मीटर" tells nobody anything
+        tag = f"#{re.sub(r'[^\u0900-\u097Fa-zA-Z0-9]', '', k)}"
+        if len(tag) > 1 and tag not in out:
+            out.append(tag)
+        if len(out) >= limit:
+            break
+    out.append(BRAND_HASHTAG)
+    return list(dict.fromkeys(out))[:limit + 1]
 
 
 def deterministic_meta(script, hook="", topic="", slot="06:00",
@@ -55,22 +118,34 @@ def deterministic_meta(script, hook="", topic="", slot="06:00",
     script = strip_code_fragments(strip_hedging_sentences(script))
     hook = strip_hedging_sentences(strip_bare_number_lead(hook))
     kws = _keywords(script, topic)
-    main = kws[0] if kws else "ताज़ा खबरें"
-    title = f"{main} | {_truncate_words(hook, 40)} | {CHANNEL}" if hook \
-        else f"{main} | आज की बड़ी खबर | {CHANNEL}"
-    title = fit_title(title)
-    first_line = script.strip().splitlines()[0] if script.strip() else ""
-    first_line = script.strip().splitlines()[0] if script.strip() else ""
-    caption = (f"{first_line}\n\n{script.strip()[:220]}…\n\n"
+    # Title = hook + brand only (Dec 14: no lowercase generic
+    # "bollywood |" prefix). Without a hook, lead with the script's
+    # own main keyword — never the raw topic/category string.
+    if hook:
+        # Fit the WHOLE hook when possible: drop a parenthetical
+        # "(अर्जेंटीना)" before truncating words — word truncation
+        # left a dangling "ऐसा क्यों |" (Dec 14 v2, Messi title).
+        budget = MAX_TITLE_CHARS - len(f" | {CHANNEL}")
+        candidate = hook.strip()
+        if len(candidate) > budget:
+            candidate = re.sub(r"\s*\([^)]*\)", "", candidate).strip()
+        title = f"{_truncate_words(candidate, budget)} | {CHANNEL}"
+    else:
+        main = next((k for k in kws
+                     if k.lower() not in GENERIC_TITLE_PREFIXES),
+                    "आज की बड़ी खबर")
+        title = f"{main} | आज की बड़ी खबर | {CHANNEL}"
+    title = fit_title(strip_generic_title_prefix(title))
+    # Description = the script ONCE (Dec 14: first_line was the whole
+    # single-line script, so caption pasted it twice, second copy
+    # truncated mid-word at 220 chars). Never truncate mid-word.
+    caption = (f"{script.strip()}\n\n"
                f"ऐसी ही ताज़ा खबरों के लिए फॉलो करें @{CHANNEL.lower()}")
     if photo_credits:
         # Photo credit belongs in the description only, never on screen.
         caption = f"{caption}\n\n{photo_credits}"
     tags = kws[:8] + ["Hindi News", "Celebrity_newx"]
-    hashtags = [f"#{re.sub(r'[^\\u0900-\\u097Fa-zA-Z0-9]', '', k)}"
-                for k in kws[:5]]
-    hashtags = [h for h in hashtags if len(h) > 1]
-    hashtags.append(BRAND_HASHTAG)
+    hashtags = _hashtags(script, kws)
     return {"title": title, "caption": caption, "description": caption,
             "tags": tags, "hashtags": hashtags, "source": "deterministic"}
 
@@ -196,11 +271,28 @@ def fit_title(title, max_chars=MAX_TITLE_CHARS):
     return _truncate_words(t, max_chars)
 
 
+def dedupe_description(text):
+    """Description paragraphs once each (Dec 14: the full script was
+    pasted twice, second copy truncated mid-word). Drops exact
+    duplicate paragraphs and any paragraph that is merely a truncated
+    prefix of an earlier one."""
+    paras = [p.strip() for p in (text or "").split("\n\n") if p.strip()]
+    kept = []
+    for para in paras:
+        core = para.rstrip("…").strip()
+        if any(core == k or (len(core) >= 40 and k.startswith(core))
+               for k in kept):
+            continue
+        kept.append(para)
+    return "\n\n".join(kept)
+
+
 def validate_meta(meta, script, topic="", hook=""):
     """One repair attempt: keyword-first title, relevant hashtags, unique set."""
     # No hedging in the final title/caption/description, and the
     # title never truncates mid-word (Dec 11: "रोहित शर्म").
-    title = strip_hedging_sentences(meta.get("title") or "")
+    title = strip_generic_title_prefix(
+        strip_hedging_sentences(meta.get("title") or ""))
     if (not title or not _has_real_word(title)
             or any(starts_with_bare_number(seg)
                    for seg in title.split("|"))):
@@ -212,8 +304,8 @@ def validate_meta(meta, script, topic="", hook=""):
     meta["title"] = fit_title(meta["title"])
     for key in ("caption", "description"):
         if meta.get(key):
-            meta[key] = strip_code_fragments(
-                strip_hedging_sentences(meta[key]))
+            meta[key] = dedupe_description(strip_code_fragments(
+                strip_hedging_sentences(meta[key])))
     hashtags = meta.get("hashtags") or []
     if BRAND_HASHTAG not in hashtags:
         hashtags.append(BRAND_HASHTAG)

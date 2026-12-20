@@ -107,7 +107,7 @@ def build_seo(story):
     tags = tags[:15]
     keywords = list(dict.fromkeys(
         kws + BUCKET_KEYWORDS.get(bucket, []) + names))[:12]
-    hashtags = [f"#{re.sub(r'[^\\u0900-\\u097Fa-zA-Z0-9]', '', k)}"
+    hashtags = [f"#{re.sub(r'[^\u0900-\u097Fa-zA-Z0-9]', '', k)}"
                 for k in (kws[:4] + names[:2])]
     hashtags = [h for h in hashtags if len(h) > 1]
     hashtags.append("#CelebrityNewx")

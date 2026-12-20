@@ -42,6 +42,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from article_body import split_script_sentences  # noqa: E402
 from hindi_numbers import convert_for_tts  # noqa: E402
 from stock_media import fetch_visuals_with_credits  # noqa: E402
 from thumbnail import make_thumbnail  # noqa: E402
@@ -142,7 +143,9 @@ def wrap(draw, text, size, max_width, bold=True):
 
 
 def sentences(script):
-    return [s.strip() for s in re.split(r"(?<=[।.!?])\s+", script.strip()) if s.strip()]
+    # Abbreviation-aware (Dec 14): "पी. जयराज" must never split at the
+    # initial's period — headline, detail lines and TTS all use this.
+    return split_script_sentences(script)
 
 
 # --- Devanagari -> Roman (Hinglish) transliteration -----------------------

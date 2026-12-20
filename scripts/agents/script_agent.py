@@ -63,7 +63,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from article_body import (  # noqa: E402
     contains_hedging, find_quote_sentences, find_reason_sentences,
-    has_body_facts, split_sentences, strip_hedging_sentences,
+    has_body_facts, split_script_sentences, split_sentences,
+    strip_hedging_sentences,
 )
 from gen_scripts import (  # noqa: E402
     FILLER_PHRASES, _split_clauses, clean_title, hindi_date,
@@ -132,8 +133,7 @@ def strip_source_mentions(text, sources=()):
     split_lines = (text or "").splitlines()
     out_lines = []
     for li, line in enumerate(split_lines):
-        sents = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", line)
-                 if s.strip()]
+        sents = split_script_sentences(line)
         protected = li == 0 or li == len(split_lines) - 1
         kept = []
         for s in sents:
@@ -843,7 +843,7 @@ def validate_script(script, news_item):
     if not script:
         return issues or ["empty script"]
     # (a) No sentence repeats an earlier sentence's facts.
-    sentences = [s.strip() for s in re.split(r"[।.!?]+\s*", script)
+    sentences = [s.strip(" ।.!?") for s in split_script_sentences(script)
                  if len(s.strip()) >= 10]
     for i in range(len(sentences)):
         for j in range(i + 1, len(sentences)):

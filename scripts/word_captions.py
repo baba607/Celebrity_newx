@@ -22,6 +22,13 @@ backstop, never the first.
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from article_body import split_script_sentences
+except ImportError:  # captions must never block the build
+    split_script_sentences = None
 
 try:
     from PIL import ImageFont
@@ -182,7 +189,12 @@ def _words(script):
 
 
 def _sentences(script):
-    parts = [s.strip() for s in re.split(r"(?<=[।.!?])\s+", script.strip()) if s.strip()]
+    # Abbreviation-aware (Dec 14): never cut "पी. जयराज" at the initial.
+    if split_script_sentences is not None:
+        parts = split_script_sentences(script)
+    else:
+        parts = [s.strip() for s in re.split(r"(?<=[।.!?])\s+",
+                                             script.strip()) if s.strip()]
     return parts or [script.strip()]
 
 

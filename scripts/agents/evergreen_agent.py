@@ -160,14 +160,129 @@ def record_hook(record):
         return record["title"] + "।"
 
 
+_CTA = ("ऐसे ही बड़े रिकॉर्ड्स की कहानियां जानने के लिए "
+        "चैनल को फॉलो करें।")
+
+
+def _dedupe_body(sentences):
+    """Agent 7's near-duplicate dropping (overlap >= 0.60) applied to
+    the evergreen body (Dec 14: the Jairaj script stated the same
+    70-year/1929/Guinness fact three times — `what` + `explanation`
+    restate each other by construction). Falls back to exact-duplicate
+    dropping if Agent 7 is unavailable (standalone runs)."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from script_agent import dedupe_sentences  # noqa: E402
+        return dedupe_sentences(sentences)
+    except Exception:  # noqa: BLE001 - standalone fallback
+        out = []
+        for sent in sentences:
+            if sent and sent not in out:
+                out.append(sent)
+        return out
+
+
+def _body_sentences(text):
+    """Split record text into sentences, abbreviation-aware."""
+    try:
+        from article_body import split_script_sentences  # noqa: E402
+        return split_script_sentences(text)
+    except Exception:  # noqa: BLE001 - standalone fallback
+        import re
+        return [x.strip() for x in
+                re.split(r"(?<=[।.!?])\s+", (text or "").strip())
+                if x.strip()]
+
+
+def _when_where_sentence(when, where):
+    """Kab/kahan line with sane grammar for a date, a year, or a
+    year range ("1929-1999 को ... में" was the Dec 14 slip)."""
+    when = (when or "").strip()
+    where = (where or "").strip()
+    if where[:1].isdigit():
+        # Some records store a when-phrase in `where` ("2009 से 2012
+        # तक लगातार 4 बार, फिर 2015...") — "के दौरान {where} में बना
+        # था" garbles it (Dec 14 v2, Messi). State it as its own clause.
+        return f"यह रिकॉर्ड {when} के दौरान बना था — {where}।"
+    if "-" in when or "–" in when:
+        return f"यह रिकॉर्ड {when} के दौरान {where} में बना था।"
+    if when.isdigit() and len(when) == 4:
+        return f"यह रिकॉर्ड {when} में {where} में बना था।"
+    if not when[:1].isdigit():
+        # Month-year ("फरवरी 1999") takes में, a full date takes को.
+        return f"यह रिकॉर्ड {when} में {where} में बना था।"
+    return f"यह रिकॉर्ड {when} को {where} में बना था।"
+
+
+def _strip_hook_number(what, hook):
+    """Dec 14 sample said 87.58 three times: hook, `what`, explanation.
+    The hook keeps the number (curiosity gap) and the explanation keeps
+    it once with its detail; the `what` line drops its trailing
+    "<number> <unit>" clause so the fact is stated, not repeated."""
+    import re
+    nums = re.findall(r"[\d\u0966-\u096F]+(?:[.,][\d\u0966-\u096F]+)?",
+                      hook or "")
+    if not nums or not what:
+        return what
+    out = []
+    for seg in what.split(" — "):
+        for num in nums:
+            if num in seg:
+                seg = re.sub(
+                    r"\s+(?:में|पर|से|तक|का|की|के)?\s*"
+                    + re.escape(num)
+                    + r"\s*[\u0900-\u097Fa-zA-Z%]*\s*$", "", seg)
+                seg = seg.strip(" —-")
+        # A segment left as a fragment ("टेस्ट पारी" after stripping
+        # "में 10 विकेट") is dropped whole, never read as a clause.
+        if seg and len(seg.split()) >= 2:
+            out.append(seg)
+    return " — ".join(out) if out else what
+
+_UNIT_PHRASE = {
+    "विकेट": "सभी विकेट", "रन": "उतने रन", "मीटर": "उतनी दूरी",
+    "शतक": "उतने शतक", "फिल्में": "उतनी फिल्में", "साल": "उतने साल",
+    "गोल": "उतने गोल", "सेकंड": "उतने सेकंड", "मैच": "उतने मैच",
+}
+
+
+def _dedupe_hook_number(body, hook):
+    """Hook number may appear ONCE more in the body (with its detail);
+    later repeats become a unit phrase ("10 विकेट" -> "सभी विकेट"),
+    so the same figure is never stated three times (Dec 14/15)."""
+    import re
+    nums = re.findall(r"[\d\u0966-\u096F]+(?:[.,][\d\u0966-\u096F]+)?",
+                      hook or "")
+    seen = set()
+    out = []
+    for sent in body:
+        for num in nums:
+            # Standalone number only — "8" inside 1983 or "3" inside
+            # 13 is a different fact, never a repeat (Dec 15 check).
+            pat = (r"(?<![\d.,])" + re.escape(num)
+                   + r"(?![\d])\s*([\u0900-\u097F]+)")
+            if not re.search(pat, sent):
+                continue
+            if num not in seen:
+                seen.add(num)
+                continue
+            sent = re.sub(
+                pat,
+                lambda m: _UNIT_PHRASE.get(m.group(1), m.group(0)),
+                sent)
+        out.append(sent)
+    return out
+
 def build_script(record):
     """600-1250 char Hindi script built ONLY from the record's verified
     facts: hook (curiosity gap — see record_hook), kya, kyu, kab/kahan,
-    numbers. No filler.
+    numbers. No filler facts, no repeated fact (Agent 7 near-duplicate
+    dropping over the body), follow CTA at the very END (Dec 14: it
+    sat before the last sentence).
     The record's source is NEVER spoken or captioned — it lives only in
     the result dict's "source" field (description credit)."""
     who = record["who"]
-    what = record["what"]
+    what = _strip_hook_number(record["what"], record_hook(record))
     when = record["when"]
     where = record["where"]
     expl = record["explanation"]
@@ -177,51 +292,78 @@ def build_script(record):
         # ("5 सबसे बड़ी फिल्में — 1. पीके ..."), so read it out directly
         # instead of the "{who} ने {what} किया है" template, which
         # reads wrong for a list.
-        script = (
-            f"{hook} "
-            f"{what}। "
-            f"{expl} "
-            f"ये फिल्में {when} के बीच रिलीज़ हुईं। "
-            f"ऐसे ही बड़े रिकॉर्ड्स की कहानियां जानने के लिए चैनल को फॉलो करें।"
-        )
+        body = [f"{what}।"] + _body_sentences(expl) + [
+            f"ये फिल्में {when} के बीच रिलीज़ हुईं।"]
     else:
-        script = (
-            f"{hook} "
-            f"{who} ने {what} किया है। "
-            f"{expl} "
-            f"यह रिकॉर्ड {when} को {where} में बना था। "
-            f"ऐसे ही बड़े रिकॉर्ड्स की कहानियां जानने के लिए चैनल को फॉलो करें।"
-        )
-    script = " ".join(script.split())
-    if len(script) < 600:
+        # "{who} का रिकॉर्ड है — {what}।" reads correctly whether
+        # `what` is a noun phrase ("100 शतक — ...") or a clause; the
+        # old "{who} ने {what} किया है" produced "एक्टिंग — ... किया
+        # है" grammar slips (Dec 14).
+        body = [f"{who} का रिकॉर्ड है — {what}।"] \
+            + _body_sentences(expl) \
+            + [_when_where_sentence(when, where)]
+    # One fact once: `what` and `explanation` restate each other, so
+    # later near-duplicates are dropped before assembly.
+    body = _dedupe_hook_number(_dedupe_body(body), hook)
+    sentences = [hook] + body
+    script = " ".join(" ".join(sentences).split())
+    if len(script) + len(_CTA) + 1 < 600:
         # Pad ONLY with generic record-context lines (never invented
-        # facts about this record) until the script reaches 600 chars.
+        # facts about this record, never a repeat of a body fact)
+        # until the script + CTA reaches 600 chars. Padding goes
+        # BEFORE the CTA — the CTA is always the last sentence.
         if record.get("category") == "bollywood":
             fillers = [
                 "यही वजह है कि यह रिकॉर्ड आज भी बॉलीवुड के इतिहास में "
-                "सबसे खास माना जाता है, और आने वाले सालों में भी इसे "
-                "तोड़ना लगभग नामुमकिन माना जाता है।",
+                "सबसे खास माना जाता है, और जब भी फिल्मी दुनिया के बड़े "
+                "रिकॉर्ड्स की बात होती है, यह नाम सबसे पहले लिया जाता है।",
                 "दुनिया भर के दर्शक आज भी इसी रिकॉर्ड को बॉलीवुड की सबसे "
                 "बड़ी उपलब्धियों में से एक मानते हैं, क्योंकि इसे हासिल "
                 "करना फिल्मी दुनिया के सबसे बड़े सपनों में से एक है।",
             ]
-        else:
+        elif record.get("category") in ("cricket", "football",
+                                        "hockey", "olympic", "indian",
+                                        "asian"):
             fillers = [
                 "यही वजह है कि यह रिकॉर्ड आज भी खेलों के इतिहास में सबसे "
-                "खास माना जाता है, और आने वाले सालों में भी इसे तोड़ना "
-                "लगभग नामुमकिन माना जाता है।",
+                "खास माना जाता है, और जब भी खेल के बड़े रिकॉर्ड्स की बात "
+                "होती है, यह नाम सबसे पहले लिया जाता है।",
                 "दुनिया भर के खिलाड़ी आज भी इसी रिकॉर्ड को अपना लक्ष्य "
                 "मानते हैं, क्योंकि इसे हासिल करना खेल के सबसे बड़े "
                 "सपनों में से एक है।",
             ]
+        else:
+            # World records (Burj Khalifa, Everest...) are not sport —
+            # Dec 14 v2 called a building a sports record. Neutral
+            # context lines only.
+            fillers = [
+                "यही वजह है कि यह रिकॉर्ड आज भी दुनिया भर में सबसे "
+                "खास माना जाता है, और जब भी दुनिया के बड़े रिकॉर्ड्स की "
+                "बात होती है, यह नाम सबसे पहले लिया जाता है।",
+                "दुनिया भर के लोग आज भी इसी रिकॉर्ड को सबसे बड़ी "
+                "उपलब्धियों में से एक मानते हैं, क्योंकि इसे हासिल "
+                "करना सबसे बड़े सपनों में से एक है।",
+            ]
+        kept = _dedupe_body(sentences + fillers)
+        pad = [f for f in fillers if f in kept]
         i = 0
-        while len(script) < 600:
-            script += " " + fillers[i % len(fillers)]
+        while len(script) + len(_CTA) + 1 < 600 and pad:
+            script += " " + pad[i % len(pad)]
             i += 1
+            if i > 2 * len(pad):
+                break
+    script = f"{script} {_CTA}"
     if len(script) > 1250:
-        script = script[:1247].rsplit(" ", 1)[0] + "।"
+        # Cut whole trailing sentences (never mid-word/mid-sentence),
+        # then re-append the CTA so it stays last.
+        kept = []
+        for sent in _body_sentences(script[:-len(_CTA)].strip()):
+            trial = " ".join(kept + [sent])
+            if len(trial) + len(_CTA) + 1 > 1250:
+                break
+            kept.append(sent)
+        script = " ".join(kept + [_CTA]) if kept else _CTA
     return script
-
 
 def main():
     ap = argparse.ArgumentParser(description="Evergreen records agent.")

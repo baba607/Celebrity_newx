@@ -596,6 +596,27 @@ def load_usable_items(news_path, verified_path):
     return news.get("items", []), "news.json (unverified fallback)"
 
 
+def _write_empty_drafts(out_path, slot, reason):
+    """No news video possible is a legitimate outcome, not an error.
+
+    Runs #22/#23 (Dec 13): 0 verified stories made gen_scripts exit
+    1, run.py's check=True turned that into a dead slot, and the
+    evergreen-records fallback was never reached — no video at all.
+    Write an explicit empty drafts file and exit 0 instead; run.py
+    sees zero drafts and falls through to evergreen. The quality
+    gate is unchanged: no script is ever built from unverified or
+    fact-less news.
+    """
+    parent = os.path.dirname(out_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump({"slot": slot, "drafts": []}, f,
+                  ensure_ascii=False, indent=2)
+    print(f"[gen] {reason} — wrote 0 drafts to {out_path}; "
+          "run.py will use the evergreen fallback", file=sys.stderr)
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser()
@@ -608,10 +629,11 @@ def main():
     items, src_label = load_usable_items(a.news, a.verified)
     print(f"[gen] using {len(items)} usable items from {src_label}")
     if not items:
-        print("ERROR: no usable (verified/developing) news items — "
-              "run fetch_news.py + verify_news.py first; never use "
-              "unverified news to fill the quota", file=sys.stderr)
-        raise SystemExit(1)
+        _write_empty_drafts(
+            a.out, a.slot,
+            "no usable (verified) news items — never use unverified "
+            "news to fill the quota")
+        return
     with open(a.topics, encoding="utf-8") as f:
         bank = json.load(f)
     drafts = []
@@ -620,6 +642,7 @@ def main():
         out = generate_script(item, topic)
         if out is None:
             continue  # fact-less item: no script, no video from it
+        out["topic"] = topic
         out["topic_id"] = f"news-{item.get('published_at','')[:10]}-{topic}"
         out["slot"] = a.slot
         out["news_url"] = item.get("url", "")
@@ -630,10 +653,11 @@ def main():
         print(f"[{topic}] hook verdict "
               f"{score_hook(out['hook'])['verdict']} source={out.get('source')}")
     if not drafts:
-        print("ERROR: no usable script could be built — every item was "
-              "fact-less or rejected; no video will be padded with filler",
-              file=sys.stderr)
-        raise SystemExit(1)
+        _write_empty_drafts(
+            a.out, a.slot,
+            "no usable script could be built — every item was "
+            "fact-less or rejected; no video padded with filler")
+        return
     # Fill matching bank entries (script:null seeding) with these scripts.
     # Each draft is stamped with the bank topic id it filled — run.py
     # pairs draft and topic by this identity (run #16: without it, the

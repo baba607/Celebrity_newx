@@ -188,37 +188,108 @@ def resolve_photo(query, workdir):
 CHARACTER_DIR = os.path.join(ROOT, "assets", "characters")
 
 
-def fallback_character(slot="06:00"):
-    """One AI cartoon character image, rotating by day+slot so
-    consecutive videos differ. Returns the path, or None when no
-    character image exists (the dark background is the last resort).
-    """
-    files = sorted(
+# Character assets are classified by filename tag: "cricket" = cricket
+# boy in a stadium, "lehenga"/"film" = film/festive character,
+# "anchor" = neutral news-anchor character. Dec 14: a Bollywood
+# evergreen story got the cricket boy because rotation ignored the
+# story category. A wrong-sport image is worse than a neutral one —
+# the pool is category-matched, and when no matched/neutral character
+# exists the dark background wins over a wrong image.
+_FILM_CATEGORIES = {"bollywood", "tollywood", "hollywood", "film",
+                    "movie", "celebrity", "box_office",
+                    "bollywood_release", "bollywood_records"}
+_CRICKET_CATEGORIES = {"cricket", "cricket_match", "cricket_records"}
+_SPORT_CATEGORIES = {"football", "hockey", "olympic", "olympics",
+                     "wwe", "wwe_return", "wwe_records", "asian",
+                     "world", "indian", "sports", "sport"}
+_CRICKET_WORDS = ("क्रिकेट", "विकेट", "शतक", "बल्लेबाज", "गेंदबाज",
+                  "cricket", "wicket")
+_FILM_WORDS = ("फिल्म", "बॉलीवुड", "सिनेमा", "एक्टर", "अभिनेता",
+               "अभिनेत्री", "bollywood", "film", "movie", "cinema")
+
+
+def character_category(topic="", script=""):
+    """Story category for the character fallback: the topic/category
+    string when known, else inferred from the script's own words,
+    else "neutral". Never guesses cricket/film without evidence."""
+    t = re.sub(r"[^a-z_]", "", (topic or "").strip().lower()
+               .replace(" ", "_").replace("-", "_"))
+    if t in _CRICKET_CATEGORIES:
+        return "cricket"
+    if t in _FILM_CATEGORIES:
+        return "film"
+    if t in _SPORT_CATEGORIES:
+        return "sport"
+    text = (script or "").lower()
+    if any(w in text for w in _CRICKET_WORDS):
+        return "cricket"
+    if any(w in text for w in _FILM_WORDS):
+        return "film"
+    return "neutral"
+
+
+def _character_files():
+    return sorted(
         glob.glob(os.path.join(CHARACTER_DIR, "*.webp"))
         + glob.glob(os.path.join(CHARACTER_DIR, "*.jpg"))
         + glob.glob(os.path.join(CHARACTER_DIR, "*.png")))
-    if not files:
+
+
+def _character_pool(category):
+    """Files allowed for a category, best match first. Cricket files
+    are ONLY for cricket; film files never for sport; the neutral
+    anchor fits everything."""
+    files = _character_files()
+    def tagged(*tags):
+        return [f for f in files
+                if any(tag in os.path.basename(f).lower()
+                       for tag in tags)]
+    cricket = tagged("cricket")
+    film = tagged("lehenga", "film", "bollywood", "cinema")
+    anchor = tagged("anchor", "neutral")
+    if category == "cricket":
+        return cricket or anchor
+    if category == "film":
+        return film + anchor
+    if category == "sport":
+        return anchor
+    return anchor or film  # neutral/unknown: never a wrong-sport image
+
+
+def fallback_character(slot="06:00", category=None, script=""):
+    """One AI cartoon character image MATCHING the story category,
+    rotating by day+slot so consecutive videos differ. Returns the
+    path, or None when no matched/neutral character exists (the dark
+    background is the last resort — never a wrong-category image)."""
+    cat = category if category in ("cricket", "film", "sport",
+                                   "neutral") else \
+        character_category(category or "", script)
+    pool = _character_pool(cat)
+    if not pool:
         return None
     day = datetime.date.today().isoformat()
-    h = int(hashlib.md5(f"{day}-{slot}".encode()).hexdigest(), 16)
-    return files[h % len(files)]
+    h = int(hashlib.md5(f"{day}-{slot}-{cat}".encode()).hexdigest(), 16)
+    return pool[h % len(pool)]
 
 
-def resolve_background(query, workdir, slot="06:00"):
-    """Background for the video: the one relevant photo, else an AI
-    character image, else the plain dark background. Returns
-    (path, credit, source) with source in ("photo", "character",
-    "dark"). The dark gradient + gold headline + white detail go on
-    top of whichever background is used."""
+def resolve_background(query, workdir, slot="06:00", category=None,
+                       script=""):
+    """Background for the video: the one relevant photo, else a
+    category-matched AI character image, else the plain dark
+    background. Returns (path, credit, source) with source in
+    ("photo", "character", "dark"). The dark gradient + gold headline
+    + white detail go on top of whichever background is used."""
     photo_path, credit = resolve_photo(query, workdir)
     if photo_path:
         return photo_path, credit, "photo"
-    char = fallback_character(slot)
+    char = fallback_character(slot, category=category, script=script)
     if char:
-        print(f"[newstyle] no photo — AI character fallback: "
+        print(f"[newstyle] no photo — AI character fallback "
+              f"({character_category(category or '', script)}): "
               f"{os.path.basename(char)}")
         return char, "", "character"
-    print("[newstyle] no photo and no character image — dark background")
+    print("[newstyle] no photo and no category-matched character "
+          "image — dark background")
     return render_dark_background(
         os.path.join(workdir, "dark_bg.png")), "", "dark"
 
@@ -587,7 +658,8 @@ def main():
         # drafts[0] is not necessarily this topic's draft (run #16).
         d = select_draft(args.drafts, args.expect_topic_id or None)
         script, hook, topic = (d["script"], d.get("hook", ""),
-                               args.topic or "celebrity")
+                               args.topic or d.get("topic")
+                               or "celebrity")
     else:
         script, hook, topic = load_script(args)
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
@@ -614,7 +686,7 @@ def main():
     # celebrity photo is missing, so the video looks made with
     # effort, never blank when a character exists).
     photo_path, credit, _source = resolve_background(
-        query, args.workdir, args.slot)
+        query, args.workdir, args.slot, category=topic, script=script)
     if credit:
         # Photo credit goes in the video DESCRIPTION only — never on
         # screen. Persisted as a sidecar so run.py can append it.
