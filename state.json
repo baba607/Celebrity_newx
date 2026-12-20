@@ -177,6 +177,20 @@
       },
       "fingerprint": "e3b0c44298fc1c14",
       "failed_required": []
+    },
+    {
+      "topic_id": "yuvraj-6-sixes-arena",
+      "slot": "11:00",
+      "title": "6 छक्के एक ओवर में! युवराज सिंह का 12 गेंदों पर 50 रन वाला रिकॉर्ड | Celebrity_newx",
+      "status": {
+        "youtube": "hs5TfZi0d7Y",
+        "facebook": "4232900757002909",
+        "instagram": "18584900350077093",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "8e9bca2642bc713e",
+      "failed_required": []
     }
   ]
 }
