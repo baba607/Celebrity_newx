@@ -183,6 +183,41 @@ def record(state, topic, slot, meta, results, failed):
     save_json("state.json", state)
 
 
+_AUTH_FAILURE_MARKERS = (
+    "invalid_grant", "token has been expired or revoked",
+    "oauthexception", "error validating access token",
+    "session has been invalidated", "invalid access token",
+    "access token has expired", "token expired",
+    "fb_page_access_token not set", "yt_refresh_token not set",
+)
+
+
+def _auth_only_failure(results, failed):
+    """True when every failed platform failed on auth (dead/expired
+    token), not on the video itself. Dead tokens are an operator
+    problem: they must not burn a vault entry's MAX_ATTEMPTS and
+    quarantine a good video before the token is repaired
+    (2026-12-20: YT invalid_grant + FB 190/460 on all platforms)."""
+    if not failed:
+        return False
+    for platform in failed:
+        msg = str(results.get(platform, "")).lower()
+        if not any(marker in msg for marker in _AUTH_FAILURE_MARKERS):
+            return False
+    return True
+
+
+def _record_attempt_unless_auth(entry, results, failed, remote=None):
+    """Count a failed run toward quarantine unless auth caused it.
+    Returns True only when the entry was quarantined."""
+    if _auth_only_failure(results, failed):
+        print(f"[run] auth-only failure for {entry.get('topic_id')} — "
+              "attempt NOT counted; repair the token and the vault "
+              "retry will post this video", file=sys.stderr)
+        return False
+    return record_failed_attempt(entry, remote=remote)
+
+
 def publish_missing(entry, dry_run, video_path=None):
     """Publish ONLY the required platforms not yet marked published in
     the vault entry's status — never re-post to a platform that already
@@ -248,7 +283,7 @@ def retry_vault(state, dry_run, remote=None):
             remove_entry(entry, remote=remote)
             print(f"[run] vault entry {entry['topic_id']} complete — removed from vault")
         elif failed:
-            if record_failed_attempt(entry, remote=remote):
+            if _record_attempt_unless_auth(entry, results, failed, remote=remote):
                 print(f"[run] QUARANTINED vault entry {entry['topic_id']} "
                       f"after {MAX_ATTEMPTS} failed attempts — video kept, "
                       "no longer blocking new builds")
@@ -567,7 +602,7 @@ def run_slot(slot, dry_run):
             print(f"[run] WARNING: insights agent failed: {e}",
                   file=sys.stderr)
         if failed:
-            record_failed_attempt(entry, remote=remote)
+            _record_attempt_unless_auth(entry, results, failed, remote=remote)
             print(f"[run] FAILED required platforms: {failed} — recorded "
                   "in state.json", file=sys.stderr)
             return 1
@@ -619,7 +654,7 @@ def run_slot(slot, dry_run):
     except Exception as e:  # noqa: BLE001
         print(f"[run] WARNING: insights agent failed: {e}", file=sys.stderr)
     if failed:
-        record_failed_attempt(entry, remote=remote)
+        _record_attempt_unless_auth(entry, results, failed, remote=remote)
         print(f"[run] FAILED required platforms: {failed} — recorded in state.json",
               file=sys.stderr)
         return 1
