@@ -7,11 +7,9 @@
 # is committed back. Any YT/FB/IG failure = exit 1 (never green-wash).
 name: Daily news video
 
+# Schedule DISABLED 2026-12-20 by Anil: new system is 1 arena
+# records video daily, posted via manual dispatch of this workflow.
 on:
-  schedule:
-    - cron: "30 0 * * *"    # 06:00 IST
-    - cron: "30 5 * * *"    # 11:00 IST
-    - cron: "30 9 * * *"    # 15:00 IST
   workflow_dispatch:
     inputs:
       slot:
