@@ -1,0 +1,85 @@
+{
+ "niche": "emotional-kahani-life-lesson",
+ "scripts": [
+  {
+   "id": "maa-ki-roti",
+   "title": "माँ की आखिरी रोटी",
+   "scene": "animated Indian village home, old mother and young son, warm evening light, emotional cinematic animation, fictional characters",
+   "script": "बेटा शहर से लौटा तो माँ ने अपनी थाली की आखिरी रोटी भी उसे दे दी। बेटा बोला, माँ आप भूखी रह जाओगी। माँ मुस्कुराई, मेरा पेट तेरे खाने से भर जाता है। सालों बाद जब बेटा बड़ा आदमी बना, तो हर सफलता पर उसे वही आधी रोटी याद आती थी। माँ का प्यार दुनिया की सबसे बड़ी दौलत है।",
+   "chars": 265,
+   "used": false
+  },
+  {
+   "id": "gareeb-ki-imandari",
+   "title": "गरीब की ईमानदारी",
+   "scene": "animated Indian street, poor rickshaw puller returning a lost wallet to a rich man, fictional characters, cinematic animation",
+   "script": "रिक्शा वाले को रास्ते में नोटों से भरा बटुआ मिला। घर में बच्चे भूखे थे, फिर भी वह बटुआ मालिक को लौटाने गया। मालिक ने पूछा, तुमने पैसे क्यों नहीं रखे? वह बोला, भूख एक दिन की है, बेईमानी उम्र भर की। उस दिन मालिक ने उसे अपने यहाँ नौकरी दे दी। ईमानदारी कभी खाली नहीं जाती।",
+   "chars": 268,
+   "used": false
+  },
+  {
+   "id": "dost-ka-dhokha",
+   "title": "दोस्त का धोखा",
+   "scene": "animated two young Indian friends in a small shop, one sad, one walking away, emotional cinematic animation, fictional characters",
+   "script": "राम ने अपने दोस्त के लिए अपनी दुकान तक गिरवी रख दी। जब राम पर मुसीबत आई, तो वही दोस्त फोन उठाना बंद कर गया। राम टूटा नहीं, उसने अकेले फिर से शुरुआत की और दो साल में दुकान वापस खरीद ली। याद रखो, मुसीबत में जो साथ छोड़े, वह दोस्त कभी था ही नहीं।",
+   "chars": 243,
+   "used": false
+  },
+  {
+   "id": "buddha-kisan",
+   "title": "बूढ़ा किसान और पेड़",
+   "scene": "animated old Indian farmer planting a mango tree, village fields, golden sunrise, fictional characters, cinematic animation",
+   "script": "बूढ़ा किसान आम का पेड़ लगा रहा था। पड़ोसी हँसा, बाबा, फल खाने तक तुम रहोगे भी नहीं। किसान बोला, जिन पेड़ों के फल मैंने खाए, वो भी किसी और ने लगाए थे। आज वही पेड़ पूरे गाँव को छाया देता है। अच्छा काम अपने लिए नहीं, आने वालों के लिए किया जाता है।",
+   "chars": 244,
+   "used": false
+  },
+  {
+   "id": "beti-ka-sapna",
+   "title": "बेटी का सपना",
+   "scene": "animated young Indian girl studying under a lamp in a small village home, father watching proudly, fictional characters, cinematic animation",
+   "script": "गाँव वाले कहते थे, बेटी को पढ़ाकर क्या होगा, शादी में पैसा लगाओ। पिता ने फिर भी अपना खेत बेचकर बेटी को कॉलेज भेजा। बेटी ने रात-रात भर पढ़ाई की और कभी हार नहीं मानी। दस साल बाद वही बेटी जिले की अफसर बनकर लौटी और सबसे पहले अपने पिता के पैर छुए। बेटी बोझ नहीं होती, बेटी तो घर की शान होती है।",
+   "chars": 289,
+   "used": false
+  },
+  {
+   "id": "chai-wala",
+   "title": "चाय वाले की जीत",
+   "scene": "animated Indian railway station tea stall, young boy serving tea and studying books at night, fictional characters, cinematic animation",
+   "script": "स्टेशन पर चाय बेचने वाला लड़का रात को बत्ती के नीचे पढ़ता था। लोग उसका मज़ाक उड़ाते थे। पाँच साल बाद वही लड़का उसी स्टेशन पर अफसर बनकर उतरा, और सबसे पहले उसी चाय की दुकान पर गया। हालात चाहे जैसे हों, मेहनत कभी हारती नहीं।",
+   "chars": 221,
+   "used": false
+  },
+  {
+   "id": "padosi-ki-madad",
+   "title": "पड़ोसी की मदद",
+   "scene": "animated Indian neighbourhood at night, neighbours helping an old woman whose house caught fire, fictional characters, cinematic animation",
+   "script": "रात को बूढ़ी अम्मा के घर में आग लग गई। जिन पड़ोसियों से उनकी बोलचाल बंद थी, वही सबसे पहले दौड़कर आए और सामान बाहर निकाला। अम्मा रो पड़ीं, मैंने तुम सबसे बात बंद कर दी थी। पड़ोसी बोला, नाराज़गी अपनी जगह, इंसानियत अपनी जगह।",
+   "chars": 221,
+   "used": false
+  },
+  {
+   "id": "pita-ki-cycle",
+   "title": "पिता की पुरानी साइकिल",
+   "scene": "animated Indian father riding an old bicycle, son in school uniform, morning village road, fictional characters, cinematic animation",
+   "script": "बेटा शर्माता था कि पिता पुरानी साइकिल पर स्कूल छोड़ने आते हैं। एक दिन उसने देखा, पिता अपने जूते सिलवाकर उसके लिए नई किताबें लाए थे। बेटा रो पड़ा। आज वह बड़ा अफसर है, लेकिन पिता की वही साइकिल उसने घर में संभालकर रखी है।",
+   "chars": 218,
+   "used": false
+  },
+  {
+   "id": "sach-bolne-wala",
+   "title": "सच बोलने वाला लड़का",
+   "scene": "animated Indian school classroom, young boy standing honestly before teacher, fictional characters, cinematic animation",
+   "script": "कक्षा में शीशा टूटा, सब चुप थे। एक लड़का खड़ा हुआ, सर, गलती मेरी है। सबको लगा सज़ा मिलेगी, लेकिन अध्यापक ने उसे गले लगा लिया। बोले, शीशा तो जुड़ जाएगा, सच बोलने की हिम्मत हर किसी में नहीं होती। सच हमेशा जीतता है।",
+   "chars": 212,
+   "used": false
+  },
+  {
+   "id": "akeli-maa",
+   "title": "अकेली माँ की हिम्मत",
+   "scene": "animated Indian mother sewing clothes at night, small children sleeping beside, warm lamp light, fictional characters, cinematic animation",
+   "script": "पति के जाने के बाद सबने कहा, अब ये बच्चों को कैसे पालेगी। माँ ने रात-रात भर सिलाई की, बच्चों को पढ़ाया। आज तीनों बच्चे अच्छी नौकरी पर हैं। माँ कहती है, हिम्मत हो तो अकेली औरत भी पहाड़ हिला सकती है।",
+   "chars": 197,
+   "used": false
+  }
+ ]
+}
