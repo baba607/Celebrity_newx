@@ -165,6 +165,18 @@
         "facebook",
         "instagram"
       ]
+    },
+    {
+      "topic_id": "yuvraj-6-sixes",
+      "slot": "06:00",
+      "title": "50 रन, 6 छक्के — युवराज सिंह (भारत) ने ये कैसे कर दिखाया? | Celebrity_newx",
+      "status": {
+        "youtube": "HtZg5VOZBlA",
+        "facebook": "30103941835869763",
+        "instagram": "17922891759496505"
+      },
+      "fingerprint": "e3b0c44298fc1c14",
+      "failed_required": []
     }
   ]
 }
