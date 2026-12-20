@@ -9,7 +9,8 @@ from datetime import date, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.agents.evergreen_agent import (  # noqa: E402
-    build_script, load_bank, pick_record)
+    build_script, build_short_script, load_bank, pick_record,
+    record_hook)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BANK = os.path.join(REPO_ROOT, "data", "records.json")
@@ -96,7 +97,8 @@ class TestEvergreenAgent(unittest.TestCase):
                                 f"{rec.get('id')} missing {field}")
             self.assertIn(rec["category"],
                           ("world", "indian", "asian", "olympic",
-                           "football", "hockey", "cricket", "bollywood"))
+                           "football", "hockey", "cricket", "bollywood",
+                           "wwe"))
 
     def test_bank_has_bollywood_records_and_director_lists(self):
         records = load_bank(BANK)
@@ -175,6 +177,63 @@ class TestEvergreenAgent(unittest.TestCase):
                              f"{rec['id']} script names its source")
             self.assertNotIn(rec["source"], script,
                              f"{rec['id']} script contains source name")
+
+
+    def test_bank_has_wwe_records_pickable_via_wwe_bucket(self):
+        records = load_bank(BANK)
+        wwe = [r for r in records if r["category"] == "wwe"]
+        self.assertGreaterEqual(len(wwe), 12)
+        picked = pick_record(records, {"posts": []}, {}, TODAY,
+                             bucket="wwe_records")
+        self.assertEqual(picked["category"], "wwe")
+
+    def test_short_scripts_all_bank_records_in_length_range(self):
+        for rec in load_bank(BANK):
+            script = build_short_script(rec)
+            self.assertGreaterEqual(
+                len(script), 280,
+                f"{rec['id']} short script too short: {len(script)}")
+            self.assertLessEqual(
+                len(script), 340,
+                f"{rec['id']} short script too long: {len(script)}")
+
+    def test_short_script_shape_hook_body_outro(self):
+        outro = "ऐसे ही बड़े रिकॉर्ड्स के लिए चैनल को फॉलो करें।"
+        for rec in load_bank(BANK):
+            script = build_short_script(rec)
+            self.assertTrue(script.startswith(record_hook(rec)),
+                            f"{rec['id']} short script lost its hook")
+            self.assertTrue(script.endswith(outro),
+                            f"{rec['id']} short script lost its outro")
+            body = script[len(record_hook(rec)):-len(outro)].strip()
+            body_sentences = [s for s in body.split("।") if s.strip()]
+            self.assertGreaterEqual(len(body_sentences), 2,
+                                    f"{rec['id']} body too thin")
+            self.assertLessEqual(len(body_sentences), 3,
+                                 f"{rec['id']} body too long")
+
+    def test_short_script_no_hedging_no_source_hook_number_twice(self):
+        import re
+        banned = ("कहा जाता है", "पुष्टि बाकी", "चर्चा में है")
+        for rec in load_bank(BANK):
+            script = build_short_script(rec)
+            for phrase in banned:
+                self.assertNotIn(phrase, script,
+                                 f"{rec['id']} short script hedges")
+            self.assertNotIn(rec["source"], script,
+                             f"{rec['id']} short script names source")
+            hook = record_hook(rec)
+            for num in set(re.findall(
+                    r"[\d\u0966-\u096F]+(?:[.,][\d\u0966-\u096F]+)?",
+                    hook)):
+                count = len(re.findall(
+                    r"(?<![\d.,:])" + re.escape(num) + r"(?![\d])"
+                    r"(?!\s*(?:जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|"
+                    r"जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर)\b)"
+                    r"(?!(?:वां|वीं|वें))", script))
+                self.assertLessEqual(
+                    count, 2,
+                    f"{rec['id']} hook number {num} stated {count}x")
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 BANK_PATH = os.path.join(REPO_ROOT, "data", "records.json")
 
 REPEAT_DAYS = 30
-CATEGORIES = ("world", "indian", "asian", "olympic", "football", "hockey", "cricket", "bollywood")
+CATEGORIES = ("world", "indian", "asian", "olympic", "football", "hockey", "cricket", "bollywood", "wwe")
 
 BUCKET_TO_CATEGORY = {
     "cricket_match": "cricket", "cricket_records": "cricket",
@@ -44,8 +44,8 @@ BUCKET_TO_CATEGORY = {
     "olympic": "olympic", "indian": "indian", "asian": "asian",
     "world": "world", "box_office": "bollywood",
     "bollywood_release": "bollywood", "bollywood_records": "bollywood",
-    "bollywood": "bollywood",
-    "celebrity": None, "wwe_return": None, "wwe_records": None,
+    "bollywood": "bollywood", "wwe": "wwe",
+    "celebrity": None, "wwe_return": "wwe", "wwe_records": "wwe",
 }
 
 
@@ -243,6 +243,9 @@ _UNIT_PHRASE = {
     "विकेट": "सभी विकेट", "रन": "उतने रन", "मीटर": "उतनी दूरी",
     "शतक": "उतने शतक", "फिल्में": "उतनी फिल्में", "साल": "उतने साल",
     "गोल": "उतने गोल", "सेकंड": "उतने सेकंड", "मैच": "उतने मैच",
+    "खिताब": "उतने खिताब", "मेडल": "उतने मेडल", "पदक": "उतने पदक",
+    "ऑस्कर": "उतने ऑस्कर", "जीत": "उतनी जीत", "बार": "उतनी बार",
+    "एलिमिनेशन": "उतने एलिमिनेशन", "दिन": "उतने दिन",
 }
 
 
@@ -364,6 +367,291 @@ def build_script(record):
             kept.append(sent)
         script = " ".join(kept + [_CTA]) if kept else _CTA
     return script
+
+
+_SHORT_CTA = "ऐसे ही बड़े रिकॉर्ड्स के लिए चैनल को फॉलो करें।"
+_BANNED_HEDGES = ("कहा जाता है", "पुष्टि बाकी", "चर्चा में है",
+                  "माना जाता है कि", "शायद", "संभवतः")
+
+
+def _short_clean(text):
+    return " ".join((text or "").split()).strip()
+
+
+def _short_sentence(text):
+    """One clean spoken sentence; never leave a dangling separator."""
+    text = _short_clean(text).strip(" ,;—–-")
+    if text and text[-1] not in "।.!?":
+        text += "।"
+    return text
+
+
+def _clause_variants(text, min_len=18):
+    """Cumulative clause-boundary variants of a phrase/sentence.
+
+    Returns [(text, is_complete), ...].  Short scripts may use the
+    first clause(s) of a long verified sentence, but must never cut
+    mid-word or invent a bridge fact.
+    """
+    import re
+    text = _short_clean(text).strip("।.!?")
+    if not text:
+        return []
+    parts = re.split(r"\s*(;|—|–|(?<!\d),(?!\d))\s*", text)
+    clauses = parts[0::2]
+    separators = parts[1::2]
+    variants = []
+    current = ""
+    for i, clause in enumerate(clauses):
+        clause = clause.strip()
+        if not clause:
+            continue
+        if current:
+            sep = separators[i - 1] if i - 1 < len(separators) else ","
+            joiner = " — " if sep in ("—", "–") else ", "
+            current = current + joiner + clause
+        else:
+            current = clause
+        if len(current) >= min_len:
+            variants.append((current, i == len(clauses) - 1))
+    if not variants:
+        variants.append((text, True))
+    # De-duplicate while preserving order.
+    out = []
+    for variant in variants:
+        if variant[0] not in [v[0] for v in out]:
+            out.append(variant)
+    return out
+
+
+def _content_tokens(text):
+    import re
+    stop = {"है", "था", "थी", "थे", "में", "पर", "से", "को", "का",
+            "की", "के", "और", "यह", "वह", "भी", "ही", "ने", "एक",
+            "रिकॉर्ड", "हैं", "हुआ", "हुई", "गया", "गई"}
+    return {t for t in re.findall(r"[0-9a-zA-Z\u0900-\u097F]+",
+                                  (text or "").lower())
+            if len(t) > 1 and t not in stop}
+
+
+def _overlap(a, b):
+    ta, tb = _content_tokens(a), _content_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def _number_count(text, number):
+    import re
+    return len(re.findall(r"(?<![\d.,])" + re.escape(number) +
+                          r"(?![\d])", text or ""))
+
+
+def _hook_number_count(text, number):
+    """Count hook-number statements, excluding day-of-month and
+    ordinal uses ("25 अगस्त", "14वां") — different facts that happen
+    to share the digits."""
+    import re
+    return len(re.findall(
+        r"(?<![\d.,:])" + re.escape(number) + r"(?![\d])"
+        r"(?!\s*(?:जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|"
+        r"सितंबर|अक्टूबर|नवंबर|दिसंबर)\b)"
+        r"(?!(?:वां|वीं|वें))", text or ""))
+
+
+def build_short_script(record):
+    """~30-second Hindi script for the one-video-a-day arena system.
+
+    Shape: hook (biggest number first) -> 2-3 short body sentences
+    (kya + one verified detail + kab/kahan) -> one-line outro.
+    Target 280-340 characters, built only from the record's verified
+    fields.  Candidate sentences are clause-boundary variants of
+    `what`, `explanation`, and the when/where line; the combination
+    closest to the target length wins, with penalties for repeated
+    facts, truncated clauses, and missing kab/kahan.  The hook number
+    is stated at most twice in the whole script, hedging phrases are
+    excluded, and the source is never named.
+    """
+    import itertools
+    import re
+
+    hook = _short_clean(record_hook(record))
+    who = _short_clean(record.get("who", ""))
+    what = _short_clean(record.get("what", ""))
+    when = _short_clean(record.get("when", ""))
+    where = _short_clean(record.get("where", ""))
+    source = _short_clean(record.get("source", ""))
+
+    # Candidate: (kind, source_key, sentence, is_complete)
+    candidates = []
+
+    def add(kind, key, text, complete=True):
+        sent = _short_sentence(text)
+        if len(sent) < 18:
+            return
+        if any(h in sent for h in _BANNED_HEDGES):
+            return
+        if source and source in sent:
+            return
+        item = (kind, key, sent, complete)
+        if item not in candidates:
+            candidates.append(item)
+
+    if record.get("format") == "list":
+        heading = what.split(" — ")[0].strip()
+        first_match = re.search(r"1\.\s*(.*?)(?=,\s*2\.|;|$)", what)
+        if first_match:
+            first = first_match.group(1).strip()
+            add("core", "list-first",
+                f"{who} की सूची में {first} सबसे ऊपर है")
+            if heading:
+                add("core", "list-first",
+                    f"{who} की {heading.replace('फिल्में', 'फिल्मों')} "
+                    f"में {first} सबसे ऊपर है")
+        if ";" in what:
+            summary = what.split(";", 1)[1].strip()
+            for variant, complete in _clause_variants(summary):
+                add("core", "list-summary", variant, complete)
+    else:
+        # Keep the hook number in `what`: the short body states it
+        # once with its detail (the limiter below caps the total at
+        # two), unlike the long script where explanation repeats it.
+        for variant, complete in _clause_variants(what):
+            add("core", "what", f"{who} का रिकॉर्ड है — {variant}",
+                complete)
+            add("core", "what", f"यह रिकॉर्ड है — {variant}", complete)
+
+    for idx, sent in enumerate(_body_sentences(record.get("explanation", ""))):
+        for variant, complete in _clause_variants(sent):
+            add("detail", f"expl-{idx}", variant, complete)
+
+    where_short = re.sub(r"\s*\([^)]*\)", "", where).strip()
+    where_first = ", ".join(where_short.split(",")[:2]).strip()
+    for candidate_where in (where, where_short, where_first):
+        if not candidate_where:
+            continue
+        if candidate_where.endswith("के लिए"):
+            add("context", "when-where",
+                f"यह रिकॉर्ड {when} में {candidate_where} बना था",
+                candidate_where == where)
+        else:
+            add("context", "when-where",
+                _when_where_sentence(
+                    when, candidate_where.removesuffix(" में")),
+                candidate_where == where)
+
+    hook_numbers = re.findall(
+        r"[\d\u0966-\u096F]+(?:[.,][\d\u0966-\u096F]+)?", hook)
+    kind_rank = {"core": 0, "detail": 1, "context": 2}
+    best = None
+
+    for body_count in (3, 2):
+        for combo in itertools.combinations(candidates, body_count):
+            keys = [c[1] for c in combo]
+            kinds = [c[0] for c in combo]
+            if len(set(keys)) != len(keys):
+                continue
+            if kinds.count("context") > 1:
+                continue
+            if "core" not in kinds or "context" not in kinds:
+                continue
+            ordered = sorted(combo, key=lambda c: kind_rank[c[0]])
+            body = [c[2] for c in ordered]
+            # State each hook number at most twice overall.  Excess
+            # repeats become a unit phrase; a paired "8-8 बार" becomes
+            # "बराबर संख्या में" instead of stating 8 three times.
+            replacements = 0
+            for num in set(hook_numbers):
+                allowed = max(0, 2 - _number_count(hook, num))
+                seen = 0
+                limited = []
+                for sent in body:
+                    sent = re.sub(
+                        r"(?<![\d.,:])" + re.escape(num) +
+                        r"\s*-\s*" + re.escape(num) +
+                        r"(?![\d])\s*(?:बार)?",
+                        "बराबर संख्या में", sent)
+                    def _replace(match, num=num):
+                        nonlocal seen, replacements
+                        seen += 1
+                        if seen <= allowed:
+                            return match.group(0)
+                        replacements += 1
+                        unit = match.group(1) or ""
+                        return _UNIT_PHRASE.get(
+                            unit, f"उतने {unit}".strip())
+                    # A day-of-month ("25 अगस्त") or ordinal ("14वां")
+                    # is a different fact, not a hook-number repeat.
+                    sent = re.sub(
+                        r"(?<![\d.,:])" + re.escape(num) +
+                        r"(?![\d])(?!\s*(?:जनवरी|फरवरी|मार्च|अप्रैल|"
+                        r"मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|"
+                        r"दिसंबर)\b)(?!(?:वां|वीं|वें))"
+                        r"\s*([\u0900-\u097F]+)?",
+                        _replace, sent)
+                    limited.append(_short_sentence(sent))
+                body = limited
+            script = " ".join([hook] + body + [_SHORT_CTA])
+            if any(_hook_number_count(script, num) > 2
+                   for num in set(hook_numbers)):
+                continue
+            overlaps = [_overlap(body[i], body[j])
+                        for i in range(len(body))
+                        for j in range(i + 1, len(body))]
+            if overlaps and max(overlaps) > 0.62:
+                continue
+            length = len(script)
+            in_range = 280 <= length <= 340
+            score = abs(length - 315) * (1.5 if in_range else 6.0)
+            if not in_range:
+                score += 500
+            score += sum(overlaps) * 180
+            score += replacements * 80
+            # A shared content bigram ("फ्लॉप नहीं") is usually the
+            # same fact restated even when overall overlap is low.
+            def bigrams(text):
+                import re as _re
+                ordered = [t for t in _re.findall(
+                    r"[0-9a-zA-Z\u0900-\u097F]+", text.lower())
+                    if len(t) > 1]
+                return set(zip(ordered, ordered[1:]))
+            for i in range(len(body)):
+                for j in range(i + 1, len(body)):
+                    score += 45 * len(bigrams(body[i]) & bigrams(body[j]))
+            score += sum(_overlap(hook, sent) for sent in body) * 10
+            score += sum(0 if c[3] else 120 for c in ordered)
+            score += sum(12 for sent in body if len(sent) > 135)
+            fragment_endings = ("और", "में", "पर", "से", "तक", "का",
+                                "की", "के")
+            score += sum(
+                45 for sent in body
+                if sent.rstrip("।.!?").split()[-1:] and
+                sent.rstrip("।.!?").split()[-1] in fragment_endings)
+            # ", और 200 मीटर।" is a dangling clause, unlike the
+            # complete appositive "— 9.58 सेकंड।".
+            score += sum(
+                90 for sent in body
+                if re.search(r",\s*और\s+[^।]*"
+                             r"(?:मीटर|सेकंड|फिल्में|रन|विकेट|गोल|साल)।$",
+                             sent))
+            if "context" not in kinds:
+                # Kab/kahan may already sit inside a detail sentence.
+                when_year = re.search(r"(?:19|20)\d{2}", when)
+                if not (when_year and when_year.group(0) in " ".join(body)):
+                    score += 22
+            if "detail" not in kinds:
+                score += 18
+            if body_count == 2:
+                score += 5
+            # Prefer body sentences carrying concrete numbers/dates.
+            score -= min(12, 3 * len(re.findall(r"\d", " ".join(body))))
+            if best is None or score < best[0]:
+                best = (score, script)
+
+    if best is None:  # pragma: no cover - bank records always qualify
+        return f"{hook} {_SHORT_CTA}"
+    return best[1]
+
 
 def main():
     ap = argparse.ArgumentParser(description="Evergreen records agent.")
