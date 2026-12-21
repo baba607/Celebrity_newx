@@ -205,6 +205,20 @@
       },
       "fingerprint": "ab0ada59c7751f8f",
       "failed_required": []
+    },
+    {
+      "topic_id": "maa-ki-roti-v2-20261221",
+      "slot": "06:00",
+      "title": "माँ ने अपनी आखिरी रोटी भी बेटे को दे दी 😢 | माँ की आखिरी रोटी | Emotional Kahani",
+      "status": {
+        "youtube": "cU_2BMCTAG4",
+        "facebook": "1949779129730323",
+        "instagram": "18032857460869479",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "ab0ada59c7751f8f",
+      "failed_required": []
     }
   ]
 }
