@@ -219,6 +219,20 @@
       },
       "fingerprint": "ab0ada59c7751f8f",
       "failed_required": []
+    },
+    {
+      "topic_id": "gareeb-ki-imandari-20261222",
+      "slot": "06:00",
+      "title": "बच्चे भूखे थे, फिर भी बटुआ लौटा दिया 😢 | गरीब की ईमानदारी | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "goRXpMw8c5s",
+        "facebook": "1734207121561278",
+        "instagram": "17935278453433137",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "87e2bb300237afb8",
+      "failed_required": []
     }
   ]
 }
