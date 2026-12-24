@@ -264,6 +264,20 @@
       },
       "fingerprint": "68de9f88b2445478",
       "failed_required": []
+    },
+    {
+      "topic_id": "buddha-kisan-20261224",
+      "slot": "06:00",
+      "title": "80 साल के किसान ने पेड़ क्यों लगाया? 😢 | बूढ़ा किसान और पेड़ | Emotional Kahani",
+      "status": {
+        "youtube": "QCsFAtBC33k",
+        "facebook": "1188012383708279",
+        "instagram": "18112159667321848",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "f10967f267a156c6",
+      "failed_required": []
     }
   ]
 }
