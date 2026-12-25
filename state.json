@@ -278,6 +278,20 @@
       },
       "fingerprint": "f10967f267a156c6",
       "failed_required": []
+    },
+    {
+      "topic_id": "beti-ka-sapna-20261225",
+      "slot": "06:00",
+      "title": "पिता ने खेत बेचकर बेटी को पढ़ाया, फिर जो हुआ 😢 | बेटी का सपना | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "c2gjaZy5Gh4",
+        "facebook": "1546307280673586",
+        "instagram": "17951689566371740",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "3bbf97255a6de192",
+      "failed_required": []
     }
   ]
 }
