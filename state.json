@@ -323,6 +323,20 @@
       },
       "fingerprint": "0d98a32a110abfa0",
       "failed_required": []
+    },
+    {
+      "topic_id": "sach-bolne-wala-20261227",
+      "slot": "06:00",
+      "title": "शीशा तोड़ा, सब चुप थे, फिर बच्चे ने सच बोला 😢 | सच बोलने वाला लड़का | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "Q9-ixrecC6U",
+        "facebook": "2118422582194146",
+        "instagram": "18106064588559286",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "4562c547aabf1e17",
+      "failed_required": []
     }
   ]
 }
