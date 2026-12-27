@@ -309,6 +309,20 @@
         "facebook",
         "instagram"
       ]
+    },
+    {
+      "topic_id": "padosi-ki-madad-20261226",
+      "slot": "06:00",
+      "title": "जिस पड़ोसी से 3 साल बात नहीं की, आग में वही दौड़ा आया 😢 | पड़ोसी की मदद | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "QK2UxBjVicM",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set",
+        "facebook": "1171867805753710",
+        "instagram": "18201661990398417"
+      },
+      "fingerprint": "0d98a32a110abfa0",
+      "failed_required": []
     }
   ]
 }
