@@ -31,8 +31,9 @@ def publish(video_path, meta, dry_run=False):
     body = {"snippet": {"title": title[:100],
                         "description": meta.get("description", ""),
                         "tags": meta.get("tags", ["Celebrity_newx"]),
-                        "categoryId": "25"},
-            "status": {"privacyStatus": "public"}}
+                        "categoryId": "24"},
+            "status": {"privacyStatus": "public",
+                       "selfDeclaredMadeForKids": False}}
     media = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True)
     resp = youtube.videos().insert(part="snippet,status", body=body,
                                    media_body=media).execute()
