@@ -351,6 +351,20 @@
       },
       "fingerprint": "5825bbfb4ddbf710",
       "failed_required": []
+    },
+    {
+      "topic_id": "postman-ki-chitthi-20261229",
+      "slot": "06:00",
+      "title": "आखिरी दिन थैले में एक चिट्ठी बच गई 😢 | पोस्टमैन की आखिरी चिट्ठी | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "yuqsYWXxNm8",
+        "facebook": "1182825591167764",
+        "instagram": "18087986549744373",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "27eb8194faf2345b",
+      "failed_required": []
     }
   ]
 }
