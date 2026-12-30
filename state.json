@@ -365,6 +365,20 @@
       },
       "fingerprint": "27eb8194faf2345b",
       "failed_required": []
+    },
+    {
+      "topic_id": "machhuaara-ka-jaal-20261230",
+      "slot": "06:00",
+      "title": "खाली जाल अचानक भर गया 😢 | मछुआरे का खाली जाल | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "p0E85u4mnPE",
+        "facebook": "1871378040578409",
+        "instagram": "17931254418200620",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "40325f5ca4bd3996",
+      "failed_required": []
     }
   ]
 }
