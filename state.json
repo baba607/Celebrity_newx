@@ -379,6 +379,20 @@
       },
       "fingerprint": "40325f5ca4bd3996",
       "failed_required": []
+    },
+    {
+      "topic_id": "gullak-wala-bhai-20261231",
+      "slot": "06:00",
+      "title": "छोटे बेटे ने गुल्लक तोड़ दी 😢 | गुल्लक वाला छोटा भाई | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "F96iAFKLCHM",
+        "facebook": "1008808028689397",
+        "instagram": "18143759815652901",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "7896b41e2d107563",
+      "failed_required": []
     }
   ]
 }
