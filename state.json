@@ -393,6 +393,20 @@
       },
       "fingerprint": "7896b41e2d107563",
       "failed_required": []
+    },
+    {
+      "topic_id": "dada-ki-ghadi-20270101",
+      "slot": "06:00",
+      "title": "दादाजी की टूटी घड़ी का राज 😢 | दादाजी की पुरानी घड़ी | Emotional Kahani Hindi",
+      "status": {
+        "youtube": "rpNozWMmUxk",
+        "facebook": "1836384804320096",
+        "instagram": "18111099905340676",
+        "threads": "optional FAILED: THREADS_USER_ID / THREADS_ACCESS_TOKEN not set",
+        "telegram": "optional FAILED: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set"
+      },
+      "fingerprint": "ec990a2f91c60271",
+      "failed_required": []
     }
   ]
 }
